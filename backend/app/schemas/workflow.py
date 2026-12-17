@@ -104,6 +104,7 @@ class HumanApprovalNodeData(BaseNodeData):
 class _BaseNode(BaseModel):
     id: str = Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
     position: NodePosition
+    pool_node_id: UUID | None = None
 
 
 class StartNode(_BaseNode):

@@ -38,6 +38,30 @@ export interface StudioNodeData extends Record<string, unknown> {
   allowed_actions?: string[];
 }
 
+export const BLANK_WORKFLOW: WorkflowDefinition = {
+  schema_version: "1.0",
+  execution_config: {
+    recursion_limit: 25,
+    timeout_seconds: 300,
+  },
+  variables: {},
+  nodes: [
+    {
+      id: "start_1",
+      type: "start",
+      position: { x: 120, y: 200 },
+      data: { label: "User Trigger", input_schema: {} },
+    },
+    {
+      id: "end_1",
+      type: "end",
+      position: { x: 640, y: 200 },
+      data: { label: "Final Output", output_mapping: {} },
+    },
+  ],
+  edges: [],
+};
+
 export const STARTER_WORKFLOW: WorkflowDefinition = {
   schema_version: "1.0",
   execution_config: {
@@ -231,6 +255,8 @@ interface WorkflowStoreState {
   totalCostUsd: number;
   isRunning: boolean;
   lastError: string | null;
+  isDirty: boolean;
+  lastSavedAt: string | null;
 
   setWorkflowName: (name: string) => void;
   setRecursionLimit: (limit: number) => void;
@@ -238,9 +264,11 @@ interface WorkflowStoreState {
   onEdgesChange: (changes: EdgeChange[]) => void;
   onConnect: (connection: Connection) => void;
   selectNode: (nodeId: string | null) => void;
-  addNode: (type: WorkflowNodeType) => void;
+  addNode: (type: WorkflowNodeType, position?: { x: number; y: number }) => void;
   deleteNode: (nodeId: string) => void;
   updateNodeData: (nodeId: string, patch: Partial<StudioNodeData>) => void;
+  createNewWorkflow: () => void;
+  markSaved: (savedAt?: string) => void;
   loadTemplateById: (workflowId: string) => void;
   loadSavedWorkflow: (record: { id: string; name: string; definition: WorkflowDefinition }) => void;
   loadDefinition: (def: WorkflowDefinition) => void;
@@ -264,16 +292,35 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
   totalCostUsd: 0,
   isRunning: false,
   lastError: null,
+  isDirty: false,
+  lastSavedAt: null,
 
-  setWorkflowName: (workflowName) => set({ workflowName }),
+  setWorkflowName: (workflowName) => set({ workflowName, isDirty: true }),
   setRecursionLimit: (limit) =>
-    set({ recursionLimit: Math.max(1, Math.min(50, Math.round(limit))) }),
+    set({ recursionLimit: Math.max(1, Math.min(50, Math.round(limit))), isDirty: true }),
 
   onNodesChange: (changes) =>
-    set((state) => ({ nodes: applyNodeChanges(changes, state.nodes) })),
+    set((state) => {
+      const marksDirty = changes.some(
+        (c) =>
+          c.type === "remove" ||
+          c.type === "add" ||
+          (c.type === "position" && c.dragging === false),
+      );
+      return {
+        nodes: applyNodeChanges(changes, state.nodes),
+        isDirty: marksDirty ? true : state.isDirty,
+      };
+    }),
 
   onEdgesChange: (changes) =>
-    set((state) => ({ edges: applyEdgeChanges(changes, state.edges) })),
+    set((state) => {
+      const marksDirty = changes.some((c) => c.type === "remove" || c.type === "add");
+      return {
+        edges: applyEdgeChanges(changes, state.edges),
+        isDirty: marksDirty ? true : state.isDirty,
+      };
+    }),
 
   onConnect: (connection) =>
     set((state) => ({
@@ -286,19 +333,20 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
         },
         state.edges,
       ),
+      isDirty: true,
     })),
 
   selectNode: (selectedNodeId) => set({ selectedNodeId }),
 
-  addNode: (type) => {
+  addNode: (type, position) => {
     const id = `${type}_${Date.now().toString(36).slice(-4)}`;
     const defaults: Record<WorkflowNodeType, StudioNodeData> = {
       start: { label: "Start", input_schema: {} },
       end: { label: "End", output_mapping: {} },
       supervisor: {
         label: "Supervisor",
-        provider: "openai",
-        model: "gpt-4o-mini",
+        provider: "deepseek",
+        model: "deepseek-chat",
         temperature: 0.2,
         system_prompt: "Coordinate specialist agents.",
         routing_strategy: "llm_router",
@@ -306,8 +354,8 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       },
       agent: {
         label: "Specialist Agent",
-        provider: "openai",
-        model: "gpt-4o-mini",
+        provider: "deepseek",
+        model: "deepseek-chat",
         temperature: 0.2,
         system_prompt: "You are a helpful specialist AI agent.",
         tool_ids: [],
@@ -323,8 +371,8 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       router: {
         label: "Router",
         mode: "llm",
-        provider: "openai",
-        model: "gpt-4o-mini",
+        provider: "deepseek",
+        model: "deepseek-chat",
         routes: [],
       },
       human_approval: {
@@ -336,13 +384,16 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     };
 
     const count = get().nodes.length;
+    const resolvedPosition = position
+      ? { x: Math.round(position.x), y: Math.round(position.y) }
+      : { x: 180 + (count % 4) * 220, y: 120 + Math.floor(count / 4) * 140 };
     const newNode: Node<StudioNodeData> = {
       id,
       type,
-      position: { x: 180 + (count % 4) * 220, y: 120 + Math.floor(count / 4) * 140 },
+      position: resolvedPosition,
       data: defaults[type],
     };
-    set((state) => ({ nodes: [...state.nodes, newNode], selectedNodeId: id }));
+    set((state) => ({ nodes: [...state.nodes, newNode], selectedNodeId: id, isDirty: true }));
   },
 
   deleteNode: (nodeId) =>
@@ -350,6 +401,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       nodes: state.nodes.filter((n) => n.id !== nodeId),
       edges: state.edges.filter((e) => e.source !== nodeId && e.target !== nodeId),
       selectedNodeId: state.selectedNodeId === nodeId ? null : state.selectedNodeId,
+      isDirty: true,
     })),
 
   updateNodeData: (nodeId, patch) =>
@@ -357,9 +409,41 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       nodes: state.nodes.map((node) =>
         node.id === nodeId ? { ...node, data: { ...node.data, ...patch } } : node,
       ),
+      isDirty: true,
     })),
 
+  createNewWorkflow: () => {
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(LAST_WORKFLOW_STORAGE_KEY, "new");
+    }
+    set({
+      activeWorkflowId: "new",
+      workflowName: "Untitled Workflow",
+      recursionLimit: BLANK_WORKFLOW.execution_config.recursion_limit,
+      nodes: toReactFlowNodes(BLANK_WORKFLOW),
+      edges: [],
+      selectedNodeId: null,
+      nodeStatuses: {},
+      totalTokens: 0,
+      totalCostUsd: 0,
+      isRunning: false,
+      lastError: null,
+      isDirty: false,
+      lastSavedAt: null,
+    });
+  },
+
+  markSaved: (savedAt) =>
+    set({
+      isDirty: false,
+      lastSavedAt: savedAt ?? new Date().toISOString(),
+    }),
+
   loadTemplateById: (workflowId) => {
+    if (workflowId === "new") {
+      get().createNewWorkflow();
+      return;
+    }
     const resolvedId = workflowId in WORKFLOW_TEMPLATES ? workflowId : "starter";
     const tpl = WORKFLOW_TEMPLATES[resolvedId]!;
     if (typeof window !== "undefined") {
@@ -376,6 +460,8 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       totalTokens: 0,
       totalCostUsd: 0,
       lastError: null,
+      isDirty: false,
+      lastSavedAt: null,
     });
   },
 
@@ -394,6 +480,8 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       totalTokens: 0,
       totalCostUsd: 0,
       lastError: null,
+      isDirty: false,
+      lastSavedAt: null,
     });
   },
 
@@ -405,6 +493,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       selectedNodeId: null,
       nodeStatuses: {},
       lastError: null,
+      isDirty: true,
     }),
 
   exportDefinition: () => {

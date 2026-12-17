@@ -1,36 +1,10 @@
 "use client";
 
 import { Handle, Position, type NodeProps } from "@xyflow/react";
-import {
-  Bot,
-  Crown,
-  Flag,
-  GitBranch,
-  Play,
-  ShieldCheck,
-  Wrench,
-} from "lucide-react";
 
+import { NODE_META } from "@/components/canvas/nodeMeta";
 import { WorkflowNodeType } from "@/schemas/workflow";
 import { NodeRunStatus, StudioNodeData, useWorkflowStore } from "@/stores/workflowStore";
-
-const NODE_META: Record<
-  WorkflowNodeType,
-  { title: string; accent: string; border: string; icon: React.ComponentType<{ className?: string }> }
-> = {
-  start: { title: "START", accent: "text-emerald-400", border: "border-emerald-500/50", icon: Play },
-  end: { title: "END", accent: "text-rose-400", border: "border-rose-500/50", icon: Flag },
-  supervisor: { title: "SUPERVISOR", accent: "text-amber-400", border: "border-amber-500/50", icon: Crown },
-  agent: { title: "AGENT", accent: "text-sky-400", border: "border-sky-500/50", icon: Bot },
-  tool: { title: "TOOL", accent: "text-violet-400", border: "border-violet-500/50", icon: Wrench },
-  router: { title: "ROUTER", accent: "text-cyan-400", border: "border-cyan-500/50", icon: GitBranch },
-  human_approval: {
-    title: "HUMAN GATE",
-    accent: "text-fuchsia-400",
-    border: "border-fuchsia-500/50",
-    icon: ShieldCheck,
-  },
-};
 
 const STATUS_BADGE: Record<NodeRunStatus, { label: string; cls: string }> = {
   idle: { label: "", cls: "" },

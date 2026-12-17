@@ -173,26 +173,29 @@ export function TopNav() {
           <>
             <span className="text-slate-600">/</span>
             <div ref={dropdownRef} className="relative">
-              <div className="flex items-center gap-1.5 rounded-md border border-slate-800 bg-slate-900 pl-2.5 pr-1 py-1">
-                <span
-                  className={`h-2 w-2 shrink-0 rounded-full ${statusDotClass}`}
-                  title={statusDotTitle}
-                />
-                <input
-                  type="text"
-                  value={workflowName}
-                  onChange={(e) => setWorkflowName(e.target.value)}
-                  aria-label="Workflow name"
-                  className="w-48 bg-transparent text-xs font-semibold text-slate-100 focus:outline-none"
-                />
+              <div className="flex h-8 items-center overflow-hidden rounded-md border border-slate-800 bg-slate-900">
+                <div className="flex items-center gap-2 pl-2.5 pr-2">
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${statusDotClass}`}
+                    title={statusDotTitle}
+                  />
+                  <input
+                    type="text"
+                    value={workflowName}
+                    onChange={(e) => setWorkflowName(e.target.value)}
+                    aria-label="Workflow name"
+                    className="w-40 bg-transparent text-xs font-semibold text-slate-100 focus:outline-none"
+                  />
+                </div>
                 <button
                   type="button"
                   onClick={() => void toggleSwitcher()}
                   title="Switch workflow"
-                  className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+                  aria-label="Switch workflow"
+                  className="inline-flex h-full items-center justify-center border-l border-slate-800 bg-slate-800/40 px-2.5 text-slate-300 transition hover:bg-slate-800 hover:text-white"
                 >
                   <ChevronDown
-                    className={`h-3.5 w-3.5 transition-transform ${menuOpen ? "rotate-180" : ""}`}
+                    className={`h-4 w-4 transition-transform ${menuOpen ? "rotate-180" : ""}`}
                   />
                 </button>
               </div>

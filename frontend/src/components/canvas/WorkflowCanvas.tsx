@@ -8,12 +8,15 @@ import {
   Controls,
   MiniMap,
   ReactFlow,
+  ReactFlowProvider,
+  useReactFlow,
   type NodeTypes,
 } from "@xyflow/react";
-import { CheckCircle2, Play, Plus, RotateCcw, Save, Zap } from "lucide-react";
+import { CheckCircle2, CopyPlus, Play, RotateCcw, Save, Zap } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 
+import { DND_NODE_MIME, isWorkflowNodeType } from "@/components/canvas/nodeMeta";
 import { WorkflowNodeCard } from "@/components/canvas/WorkflowNodeCard";
 import {
   HumanApprovalModal,
@@ -29,7 +32,6 @@ import {
   updateWorkflow,
   validateWorkflowOnBackend,
 } from "@/lib/api";
-import { WorkflowNodeType } from "@/schemas/workflow";
 import { useWorkflowStore } from "@/stores/workflowStore";
 
 const nodeTypes: NodeTypes = {
@@ -42,19 +44,12 @@ const nodeTypes: NodeTypes = {
   human_approval: WorkflowNodeCard,
 };
 
-const PALETTE_ITEMS: { type: WorkflowNodeType; label: string }[] = [
-  { type: "supervisor", label: "Supervisor" },
-  { type: "agent", label: "Agent" },
-  { type: "tool", label: "Tool" },
-  { type: "router", label: "Router" },
-  { type: "human_approval", label: "Human Gate" },
-];
-
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function WorkflowCanvas() {
+function WorkflowCanvasInner() {
   const router = useRouter();
+  const { screenToFlowPosition } = useReactFlow();
   const {
     activeWorkflowId,
     workflowName,
@@ -67,6 +62,8 @@ export function WorkflowCanvas() {
     addNode,
     exportDefinition,
     loadSavedWorkflow,
+    markSaved,
+    isDirty,
     setNodeStatus,
     resetRunOverlay,
     setRunSummary,
@@ -81,6 +78,7 @@ export function WorkflowCanvas() {
   const [pendingApproval, setPendingApproval] = useState<PendingApprovalState | null>(null);
   const [livePrompt, setLivePrompt] = useState("Merhaba, bu akışı kısaca test et.");
   const [liveOutput, setLiveOutput] = useState<string | null>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
 
   function openApprovalModal(
     mode: "saved" | "dev",
@@ -162,7 +160,7 @@ export function WorkflowCanvas() {
     }
   }
 
-  async function handleSave() {
+  async function persistWorkflow(asCopy: boolean) {
     if (!getStoredToken()) {
       setToast({
         kind: "err",
@@ -175,20 +173,23 @@ export function WorkflowCanvas() {
       setToast({ kind: "err", text: `Cannot save invalid graph: ${exported.error}` });
       return;
     }
+    const baseName = workflowName.trim() || "Untitled Workflow";
     setSaving(true);
     try {
-      if (UUID_REGEX.test(activeWorkflowId)) {
+      if (!asCopy && UUID_REGEX.test(activeWorkflowId)) {
         const updated = await updateWorkflow(activeWorkflowId, {
-          name: workflowName.trim() || "Untitled Workflow",
+          name: baseName,
           definition: exported.definition,
         });
+        markSaved();
+        window.dispatchEvent(new CustomEvent("workflow:saved"));
         setToast({
           kind: "ok",
           text: `Saved '${updated.name}' (v${updated.version}) to Supabase!`,
         });
       } else {
         const created = await createWorkflow({
-          name: workflowName.trim() || "Untitled Workflow",
+          name: asCopy ? `${baseName} (Copy)` : baseName,
           definition: exported.definition,
         });
         loadSavedWorkflow({
@@ -196,20 +197,76 @@ export function WorkflowCanvas() {
           name: created.name,
           definition: created.definition,
         });
+        markSaved();
+        window.dispatchEvent(new CustomEvent("workflow:saved"));
         router.replace(`/studio/${created.id}`);
         setToast({
           kind: "ok",
-          text: `Created & saved '${created.name}' in Supabase!`,
+          text: asCopy
+            ? `Saved copy '${created.name}' in Supabase!`
+            : `Created & saved '${created.name}' in Supabase!`,
         });
       }
     } catch (err) {
       setToast({
         kind: "err",
-        text: err instanceof Error ? err.message : "Failed to save workflow",
+        text:
+          err instanceof Error
+            ? err.message
+            : asCopy
+              ? "Failed to save workflow copy"
+              : "Failed to save workflow",
       });
     } finally {
       setSaving(false);
     }
+  }
+
+  function handleSave() {
+    return persistWorkflow(false);
+  }
+
+  function handleSaveAsCopy() {
+    return persistWorkflow(true);
+  }
+
+  const saveHandlerRef = useRef<() => void>(() => {});
+  saveHandlerRef.current = () => {
+    if (!saving) {
+      void handleSave();
+    }
+  };
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        saveHandlerRef.current();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  function handleDragOver(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    setIsDragOver(true);
+  }
+
+  function handleDragLeave(e: DragEvent<HTMLDivElement>) {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setIsDragOver(false);
+    }
+  }
+
+  function handleDrop(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setIsDragOver(false);
+    const rawType = e.dataTransfer.getData(DND_NODE_MIME);
+    if (!isWorkflowNodeType(rawType)) return;
+    const position = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+    addNode(rawType, position);
   }
 
   async function handleLiveRun() {
@@ -355,26 +412,25 @@ export function WorkflowCanvas() {
     setToast({ kind: "ok", text: `Preview completed: ${tokens} tokens ($${cost.toFixed(4)})` });
   }
 
+  const isSavedRecord = UUID_REGEX.test(activeWorkflowId);
+  const showSavedState = !isDirty && isSavedRecord;
+
   return (
     <div className="relative flex h-full flex-1 flex-col bg-[#0b0f19]">
-      {/* Studio Top Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-950/90 px-4 py-2.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="mr-1 text-xs font-medium text-slate-400">Add Node:</span>
-          {PALETTE_ITEMS.map((item) => (
-            <button
-              key={item.type}
-              type="button"
-              onClick={() => addNode(item.type)}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:border-sky-500 hover:text-sky-300"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {item.label}
-            </button>
-          ))}
+      {/* Studio Single-Row Top Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-950/90 px-4 py-2">
+        <div className="flex min-w-[200px] max-w-md flex-1 items-center gap-2">
+          <span className="shrink-0 text-[11px] font-medium text-slate-400">Live Input</span>
+          <input
+            type="text"
+            value={livePrompt}
+            onChange={(e) => setLivePrompt(e.target.value)}
+            placeholder="Enter prompt for live LangGraph execution..."
+            className="w-full rounded border border-slate-800 bg-slate-900 px-2.5 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+          />
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="hidden items-center gap-3 rounded-md border border-slate-800 bg-slate-900 px-3 py-1 text-xs text-slate-300 md:flex">
             <span>Tokens: {totalTokens}</span>
             <span className="text-emerald-400">Est. ${totalCostUsd.toFixed(4)}</span>
@@ -393,11 +449,29 @@ export function WorkflowCanvas() {
             type="button"
             disabled={saving}
             onClick={handleSave}
-            className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/50 bg-sky-950/50 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-900/60 disabled:opacity-50"
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold disabled:opacity-50 ${
+              showSavedState
+                ? "border-emerald-500/40 bg-emerald-950/30 text-emerald-300 hover:bg-emerald-900/40"
+                : "border-sky-500/50 bg-sky-950/50 text-sky-200 hover:bg-sky-900/60"
+            }`}
           >
             <Save className="h-3.5 w-3.5" />
-            {saving ? "Saving..." : "Save"}
+            {saving ? "Saving..." : showSavedState ? "Saved" : "Save"}
+            {isDirty && <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />}
           </button>
+
+          {isSavedRecord && (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleSaveAsCopy}
+              title="Save as Copy"
+              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:border-sky-500 hover:text-sky-300 disabled:opacity-50"
+            >
+              <CopyPlus className="h-3.5 w-3.5" />
+              Copy
+            </button>
+          )}
 
           <button
             type="button"
@@ -430,18 +504,6 @@ export function WorkflowCanvas() {
         </div>
       </div>
 
-      {/* Live Prompt Input Strip */}
-      <div className="flex items-center gap-2 border-b border-slate-800/80 bg-slate-950/60 px-4 py-1.5">
-        <span className="text-[11px] font-medium text-slate-400">Live Input:</span>
-        <input
-          type="text"
-          value={livePrompt}
-          onChange={(e) => setLivePrompt(e.target.value)}
-          placeholder="Enter prompt for live LangGraph execution..."
-          className="flex-1 rounded border border-slate-800 bg-slate-900 px-2.5 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
-        />
-      </div>
-
       {toast && (
         <div
           className={`border-b px-4 py-1.5 text-xs ${
@@ -464,7 +526,14 @@ export function WorkflowCanvas() {
       )}
 
       {/* React Flow Canvas */}
-      <div className="flex-1">
+      <div
+        className={`relative flex-1 transition-shadow ${
+          isDragOver ? "ring-2 ring-inset ring-sky-500/40" : ""
+        }`}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
         <ReactFlow
           nodes={nodes}
           edges={edges}
@@ -493,5 +562,13 @@ export function WorkflowCanvas() {
         />
       )}
     </div>
+  );
+}
+
+export function WorkflowCanvas() {
+  return (
+    <ReactFlowProvider>
+      <WorkflowCanvasInner />
+    </ReactFlowProvider>
   );
 }

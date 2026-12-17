@@ -105,14 +105,16 @@ const NodeIdSchema = z
   .max(64)
   .regex(/^[a-zA-Z0-9_-]+$/, "Node ID must be alphanumeric, '_' or '-'");
 
+const PoolNodeIdSchema = z.string().uuid().nullable().optional();
+
 export const WorkflowNodeSchema = z.discriminatedUnion("type", [
-  z.object({ id: NodeIdSchema, type: z.literal("start"), position: NodePositionSchema, data: StartNodeDataSchema }),
-  z.object({ id: NodeIdSchema, type: z.literal("end"), position: NodePositionSchema, data: EndNodeDataSchema }),
-  z.object({ id: NodeIdSchema, type: z.literal("supervisor"), position: NodePositionSchema, data: SupervisorNodeDataSchema }),
-  z.object({ id: NodeIdSchema, type: z.literal("agent"), position: NodePositionSchema, data: AgentNodeDataSchema }),
-  z.object({ id: NodeIdSchema, type: z.literal("tool"), position: NodePositionSchema, data: ToolNodeDataSchema }),
-  z.object({ id: NodeIdSchema, type: z.literal("router"), position: NodePositionSchema, data: RouterNodeDataSchema }),
-  z.object({ id: NodeIdSchema, type: z.literal("human_approval"), position: NodePositionSchema, data: HumanApprovalNodeDataSchema }),
+  z.object({ id: NodeIdSchema, type: z.literal("start"), position: NodePositionSchema, pool_node_id: PoolNodeIdSchema, data: StartNodeDataSchema }),
+  z.object({ id: NodeIdSchema, type: z.literal("end"), position: NodePositionSchema, pool_node_id: PoolNodeIdSchema, data: EndNodeDataSchema }),
+  z.object({ id: NodeIdSchema, type: z.literal("supervisor"), position: NodePositionSchema, pool_node_id: PoolNodeIdSchema, data: SupervisorNodeDataSchema }),
+  z.object({ id: NodeIdSchema, type: z.literal("agent"), position: NodePositionSchema, pool_node_id: PoolNodeIdSchema, data: AgentNodeDataSchema }),
+  z.object({ id: NodeIdSchema, type: z.literal("tool"), position: NodePositionSchema, pool_node_id: PoolNodeIdSchema, data: ToolNodeDataSchema }),
+  z.object({ id: NodeIdSchema, type: z.literal("router"), position: NodePositionSchema, pool_node_id: PoolNodeIdSchema, data: RouterNodeDataSchema }),
+  z.object({ id: NodeIdSchema, type: z.literal("human_approval"), position: NodePositionSchema, pool_node_id: PoolNodeIdSchema, data: HumanApprovalNodeDataSchema }),
 ]);
 
 export const WorkflowEdgeSchema = z.object({

@@ -100,14 +100,25 @@ export function CopilotPanel() {
         model: copilotModel,
         existing_workflow: current.ok ? current.definition : undefined,
       });
-      loadDefinition(res.workflow);
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          content: `${res.explanation}\n\nLoaded ${res.workflow.nodes.length} nodes (${res.attempts} attempt, ${res.total_tokens} tokens).`,
-        },
-      ]);
+      const generatedWorkflow = res.workflow;
+      if (generatedWorkflow) {
+        loadDefinition(generatedWorkflow);
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: "assistant",
+            content: `${res.explanation}\n\nLoaded ${generatedWorkflow.nodes.length} nodes (${res.attempts} attempt, ${res.total_tokens} tokens).`,
+          },
+        ]);
+      } else {
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: "assistant",
+            content: res.explanation,
+          },
+        ]);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Copilot request failed";
       setMessages((prev) => [

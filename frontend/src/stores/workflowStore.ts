@@ -12,6 +12,7 @@ import {
 } from "@xyflow/react";
 import { create } from "zustand";
 
+import { type NodePoolRecord } from "@/lib/api";
 import {
   WorkflowDefinition,
   WorkflowDefinitionSchema,
@@ -23,6 +24,7 @@ export type NodeRunStatus = "idle" | "running" | "completed" | "waiting_approval
 export interface StudioNodeData extends Record<string, unknown> {
   label: string;
   description?: string | null;
+  pool_node_id?: string | null;
   provider?: string;
   model?: string;
   system_prompt?: string;
@@ -226,8 +228,47 @@ function toReactFlowNodes(def: WorkflowDefinition): Node<StudioNodeData>[] {
     id: n.id,
     type: n.type,
     position: n.position,
-    data: n.data as StudioNodeData,
+    data: {
+      ...(n.data as StudioNodeData),
+      ...(n.pool_node_id ? { pool_node_id: n.pool_node_id } : {}),
+    },
   }));
+}
+
+function resolveNodePosition(
+  existingNodes: Node<StudioNodeData>[],
+  position?: { x: number; y: number },
+): { x: number; y: number } {
+  if (position) {
+    return { x: Math.round(position.x), y: Math.round(position.y) };
+  }
+  const count = existingNodes.length;
+  return { x: 180 + (count % 4) * 220, y: 120 + Math.floor(count / 4) * 140 };
+}
+
+function createUniqueNodeId(type: WorkflowNodeType, existingNodes: Node<StudioNodeData>[]): string {
+  const base = `${type}_${Date.now().toString(36).slice(-4)}`;
+  if (!existingNodes.some((n) => n.id === base)) return base;
+  let suffix = 1;
+  while (existingNodes.some((n) => n.id === `${base}_${suffix}`)) {
+    suffix += 1;
+  }
+  return `${base}_${suffix}`;
+}
+
+function mergePoolConfig(node: Node<StudioNodeData>, poolNode: NodePoolRecord): StudioNodeData {
+  const merged: StudioNodeData = {
+    ...node.data,
+    ...(poolNode.config as Partial<StudioNodeData>),
+    label: String(poolNode.config.label || poolNode.name || node.data.label),
+    pool_node_id: poolNode.id,
+  };
+  if (node.type === "supervisor") {
+    merged.managed_agent_ids = Array.isArray(node.data.managed_agent_ids)
+      ? [...node.data.managed_agent_ids]
+      : [];
+  }
+  return merged;
 }
 
 function toReactFlowEdges(def: WorkflowDefinition): Edge[] {
@@ -265,6 +306,11 @@ interface WorkflowStoreState {
   onConnect: (connection: Connection) => void;
   selectNode: (nodeId: string | null) => void;
   addNode: (type: WorkflowNodeType, position?: { x: number; y: number }) => void;
+  addPoolNode: (poolNode: NodePoolRecord, position?: { x: number; y: number }) => void;
+  linkNodeToPool: (nodeId: string, poolNode: NodePoolRecord) => void;
+  unlinkNodeFromPool: (nodeId: string) => void;
+  syncLinkedNodesFromPool: (poolNode: NodePoolRecord) => void;
+  unlinkAllNodesForPool: (poolNodeId: string) => void;
   deleteNode: (nodeId: string) => void;
   updateNodeData: (nodeId: string, patch: Partial<StudioNodeData>) => void;
   createNewWorkflow: () => void;
@@ -339,7 +385,8 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
   selectNode: (selectedNodeId) => set({ selectedNodeId }),
 
   addNode: (type, position) => {
-    const id = `${type}_${Date.now().toString(36).slice(-4)}`;
+    const currentNodes = get().nodes;
+    const id = createUniqueNodeId(type, currentNodes);
     const defaults: Record<WorkflowNodeType, StudioNodeData> = {
       start: { label: "Start", input_schema: {} },
       end: { label: "End", output_mapping: {} },
@@ -383,10 +430,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
       },
     };
 
-    const count = get().nodes.length;
-    const resolvedPosition = position
-      ? { x: Math.round(position.x), y: Math.round(position.y) }
-      : { x: 180 + (count % 4) * 220, y: 120 + Math.floor(count / 4) * 140 };
+    const resolvedPosition = resolveNodePosition(currentNodes, position);
     const newNode: Node<StudioNodeData> = {
       id,
       type,
@@ -395,6 +439,57 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
     };
     set((state) => ({ nodes: [...state.nodes, newNode], selectedNodeId: id, isDirty: true }));
   },
+
+  addPoolNode: (poolNode, position) => {
+    const currentNodes = get().nodes;
+    const id = createUniqueNodeId(poolNode.node_type, currentNodes);
+    const resolvedPosition = resolveNodePosition(currentNodes, position);
+    const newNode: Node<StudioNodeData> = {
+      id,
+      type: poolNode.node_type,
+      position: resolvedPosition,
+      data: {
+        ...(poolNode.config as Partial<StudioNodeData>),
+        label: String(poolNode.config.label || poolNode.name),
+        pool_node_id: poolNode.id,
+      },
+    };
+    set((state) => ({ nodes: [...state.nodes, newNode], selectedNodeId: id, isDirty: true }));
+  },
+
+  linkNodeToPool: (nodeId, poolNode) =>
+    set((state) => ({
+      nodes: state.nodes.map((node) =>
+        node.id === nodeId ? { ...node, data: mergePoolConfig(node, poolNode) } : node,
+      ),
+      isDirty: true,
+    })),
+
+  unlinkNodeFromPool: (nodeId) =>
+    set((state) => ({
+      nodes: state.nodes.map((node) =>
+        node.id === nodeId ? { ...node, data: { ...node.data, pool_node_id: null } } : node,
+      ),
+      isDirty: true,
+    })),
+
+  syncLinkedNodesFromPool: (poolNode) =>
+    set((state) => ({
+      nodes: state.nodes.map((node) =>
+        node.data.pool_node_id === poolNode.id
+          ? { ...node, data: mergePoolConfig(node, poolNode) }
+          : node,
+      ),
+    })),
+
+  unlinkAllNodesForPool: (poolNodeId) =>
+    set((state) => ({
+      nodes: state.nodes.map((node) =>
+        node.data.pool_node_id === poolNodeId
+          ? { ...node, data: { ...node.data, pool_node_id: null } }
+          : node,
+      ),
+    })),
 
   deleteNode: (nodeId) =>
     set((state) => ({
@@ -509,6 +604,7 @@ export const useWorkflowStore = create<WorkflowStoreState>((set, get) => ({
         id: n.id,
         type: (n.type || "agent") as WorkflowNodeType,
         position: { x: Math.round(n.position.x), y: Math.round(n.position.y) },
+        pool_node_id: typeof n.data.pool_node_id === "string" ? n.data.pool_node_id : null,
         data: n.data,
       })),
       edges: state.edges.map((e) => ({

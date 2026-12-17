@@ -64,6 +64,53 @@ export interface WorkflowRecord {
   is_active: boolean;
 }
 
+export type PoolNodeType = "supervisor" | "agent" | "tool" | "router" | "human_approval";
+
+export interface PoolNodeUsageInfo {
+  workflow_id: string;
+  workflow_name: string;
+}
+
+export interface NodePoolRecord {
+  id: string;
+  tenant_id: string;
+  workspace_id: string;
+  node_type: PoolNodeType;
+  name: string;
+  description: string | null;
+  config: Record<string, unknown>;
+  tags: string[];
+  version: number;
+  usage_count: number;
+  used_in_workflows: PoolNodeUsageInfo[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ReusedWorkflowSummary {
+  id: string;
+  name: string;
+  description?: string | null;
+}
+
+export interface ReusedPoolNodeSummary {
+  pool_node_id: string;
+  canvas_node_id: string;
+  name: string;
+  node_type: string;
+}
+
+export interface CopilotGenerateResponse {
+  action: "reuse_workflow" | "generate_workflow";
+  workflow: WorkflowDefinition | null;
+  explanation: string;
+  reused_workflow?: ReusedWorkflowSummary | null;
+  reused_pool_nodes?: ReusedPoolNodeSummary[];
+  attempts: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+}
+
 export interface ExecutionRunRecord {
   id: string;
   workflow_id: string;
@@ -252,18 +299,72 @@ export async function validateWorkflowOnBackend(definition: WorkflowDefinition):
   return res.json();
 }
 
+export async function listNodePool(params?: {
+  q?: string;
+  node_type?: PoolNodeType;
+}): Promise<NodePoolRecord[]> {
+  const search = new URLSearchParams();
+  if (params?.q?.trim()) search.set("q", params.q.trim());
+  if (params?.node_type) search.set("node_type", params.node_type);
+  const qs = search.toString();
+  const res = await fetch(`${API_BASE}/node-pool${qs ? `?${qs}` : ""}`, {
+    headers: getAuthHeaders(),
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to load node pool"));
+  return res.json();
+}
+
+export async function createPoolNode(payload: {
+  node_type: PoolNodeType;
+  name: string;
+  description?: string | null;
+  config: Record<string, unknown>;
+  tags?: string[];
+}): Promise<NodePoolRecord> {
+  const res = await fetch(`${API_BASE}/node-pool`, {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to create pool node"));
+  return res.json();
+}
+
+export async function updatePoolNode(
+  poolNodeId: string,
+  payload: {
+    name?: string;
+    description?: string | null;
+    config?: Record<string, unknown>;
+    tags?: string[];
+  },
+): Promise<NodePoolRecord> {
+  const res = await fetch(`${API_BASE}/node-pool/${poolNodeId}`, {
+    method: "PATCH",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to update pool node"));
+  return res.json();
+}
+
+export async function deletePoolNode(poolNodeId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/node-pool/${poolNodeId}`, {
+    method: "DELETE",
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to delete pool node"));
+}
+
 export async function generateWorkflowWithCopilot(payload: {
   prompt: string;
   provider?: string;
   model?: string;
   existing_workflow?: WorkflowDefinition;
-}): Promise<{
-  workflow: WorkflowDefinition;
-  explanation: string;
-  attempts: number;
-  total_tokens: number;
-  estimated_cost_usd: number;
-}> {
+  force_new?: boolean;
+  current_workflow_id?: string | null;
+}): Promise<CopilotGenerateResponse> {
   const endpoint = getStoredToken()
     ? `${API_BASE}/copilot/generate`
     : `${API_BASE}/copilot/generate-dev`;

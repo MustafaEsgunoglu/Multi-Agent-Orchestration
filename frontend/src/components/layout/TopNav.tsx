@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, ChevronDown, LogIn, LogOut, User } from "lucide-react";
+import { Check, ChevronDown, FilePlus2, LogIn, LogOut, User } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -19,12 +19,17 @@ import {
   WORKFLOW_TEMPLATES,
 } from "@/stores/workflowStore";
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function TopNav() {
   const pathname = usePathname();
   const router = useRouter();
   const activeWorkflowId = useWorkflowStore((s) => s.activeWorkflowId);
   const workflowName = useWorkflowStore((s) => s.workflowName);
   const setWorkflowName = useWorkflowStore((s) => s.setWorkflowName);
+  const isDirty = useWorkflowStore((s) => s.isDirty);
+  const createNewWorkflow = useWorkflowStore((s) => s.createNewWorkflow);
 
   const [lastWorkflowId, setLastWorkflowId] = useState<string>("starter");
   const [user, setUser] = useState<UserMeRecord | null>(null);
@@ -57,6 +62,17 @@ export function TopNav() {
     return () => document.removeEventListener("mousedown", handleOutsideClick);
   }, [menuOpen]);
 
+  useEffect(() => {
+    function handleWorkflowSaved() {
+      if (!getStoredToken()) return;
+      void listWorkflows()
+        .then(setSavedWorkflows)
+        .catch(() => {});
+    }
+    window.addEventListener("workflow:saved", handleWorkflowSaved);
+    return () => window.removeEventListener("workflow:saved", handleWorkflowSaved);
+  }, []);
+
   async function toggleSwitcher() {
     const nextOpen = !menuOpen;
     setMenuOpen(nextOpen);
@@ -78,6 +94,18 @@ export function TopNav() {
     router.push(`/studio/${id}`);
   }
 
+  function handleNewWorkflow() {
+    if (
+      isDirty &&
+      !window.confirm("You have unsaved changes. Start a new blank workflow anyway?")
+    ) {
+      return;
+    }
+    createNewWorkflow();
+    setMenuOpen(false);
+    router.push("/studio/new");
+  }
+
   function handleSignOut() {
     clearStoredToken();
     setUser(null);
@@ -87,6 +115,16 @@ export function TopNav() {
   }
 
   const isStudio = pathname.startsWith("/studio");
+  const statusDotClass = isDirty
+    ? "bg-amber-400"
+    : UUID_REGEX.test(activeWorkflowId)
+      ? "bg-emerald-400"
+      : "bg-slate-400";
+  const statusDotTitle = isDirty
+    ? "Unsaved changes"
+    : UUID_REGEX.test(activeWorkflowId)
+      ? "Saved"
+      : "Unsaved draft / template";
 
   return (
     <header className="relative z-40 flex h-14 items-center justify-between border-b border-slate-800 bg-slate-950/90 px-6">
@@ -103,7 +141,10 @@ export function TopNav() {
             <span className="text-slate-600">/</span>
             <div ref={dropdownRef} className="relative">
               <div className="flex items-center gap-1.5 rounded-md border border-slate-800 bg-slate-900 pl-2.5 pr-1 py-1">
-                <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${statusDotClass}`}
+                  title={statusDotTitle}
+                />
                 <input
                   type="text"
                   value={workflowName}
@@ -125,6 +166,17 @@ export function TopNav() {
 
               {menuOpen && (
                 <div className="absolute left-0 top-full mt-1.5 w-72 overflow-hidden rounded-xl border border-slate-800 bg-slate-950 shadow-2xl">
+                  <div className="border-b border-slate-800 p-1.5">
+                    <button
+                      type="button"
+                      onClick={handleNewWorkflow}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-sky-300 transition hover:bg-slate-800/80"
+                    >
+                      <FilePlus2 className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                      <span>+ New Blank Workflow</span>
+                    </button>
+                  </div>
+
                   {user && (
                     <div className="border-b border-slate-800 p-1.5">
                       <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-emerald-400">
@@ -187,6 +239,16 @@ export function TopNav() {
                 </div>
               )}
             </div>
+
+            <button
+              type="button"
+              onClick={handleNewWorkflow}
+              title="New blank workflow"
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-sky-500/60 hover:bg-slate-800 hover:text-white"
+            >
+              <FilePlus2 className="h-3.5 w-3.5 text-sky-400" />
+              New
+            </button>
           </>
         )}
       </div>

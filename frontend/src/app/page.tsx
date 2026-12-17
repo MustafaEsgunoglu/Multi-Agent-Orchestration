@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, Bot, Database, ShieldCheck, Trash2, Workflow } from "lucide-react";
+import { ArrowRight, Bot, Database, FilePlus2, ShieldCheck, Trash2, Workflow } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
@@ -74,13 +74,22 @@ export default function DashboardPage() {
           </p>
         </div>
 
-        <Link
-          href="/studio/starter"
-          className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-sky-500"
-        >
-          Open Studio
-          <ArrowRight className="h-4 w-4" />
-        </Link>
+        <div className="flex flex-wrap items-center gap-3">
+          <Link
+            href="/studio/starter"
+            className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-sky-500"
+          >
+            Open Studio
+            <ArrowRight className="h-4 w-4" />
+          </Link>
+          <Link
+            href="/studio/new"
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-slate-100 transition hover:border-sky-500/60 hover:bg-slate-800"
+          >
+            <FilePlus2 className="h-4 w-4 text-sky-400" />
+            + New Workflow
+          </Link>
+        </div>
       </section>
 
       <section className="grid gap-4 md:grid-cols-4">

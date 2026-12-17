@@ -3,8 +3,9 @@
 import { useParams } from "next/navigation";
 import { useEffect } from "react";
 
+import { NodePalette } from "@/components/canvas/NodePalette";
 import { WorkflowCanvas } from "@/components/canvas/WorkflowCanvas";
-import { CopilotSidebar } from "@/components/copilot/CopilotSidebar";
+import { CopilotPanel } from "@/components/copilot/CopilotPanel";
 import { NodeInspector } from "@/components/panels/NodeInspector";
 import { getStoredToken, getWorkflowById } from "@/lib/api";
 import { useWorkflowStore } from "@/stores/workflowStore";
@@ -14,6 +15,7 @@ const UUID_REGEX =
 
 export default function StudioPage() {
   const params = useParams<{ workflowId: string }>();
+  const createNewWorkflow = useWorkflowStore((s) => s.createNewWorkflow);
   const loadTemplateById = useWorkflowStore((s) => s.loadTemplateById);
   const loadSavedWorkflow = useWorkflowStore((s) => s.loadSavedWorkflow);
 
@@ -21,7 +23,9 @@ export default function StudioPage() {
     const wfId = params?.workflowId;
     if (!wfId) return;
 
-    if (UUID_REGEX.test(wfId) && getStoredToken()) {
+    if (wfId === "new") {
+      createNewWorkflow();
+    } else if (UUID_REGEX.test(wfId) && getStoredToken()) {
       void getWorkflowById(wfId)
         .then((rec) =>
           loadSavedWorkflow({
@@ -34,12 +38,17 @@ export default function StudioPage() {
     } else {
       loadTemplateById(wfId);
     }
-  }, [params?.workflowId, loadTemplateById, loadSavedWorkflow]);
+  }, [params?.workflowId, createNewWorkflow, loadTemplateById, loadSavedWorkflow]);
 
   return (
     <div className="flex h-[calc(100vh-3.5rem)] w-full overflow-hidden">
-      <CopilotSidebar />
-      <WorkflowCanvas />
+      <NodePalette />
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div className="min-h-0 flex-1">
+          <WorkflowCanvas />
+        </div>
+        <CopilotPanel />
+      </div>
       <NodeInspector />
     </div>
   );

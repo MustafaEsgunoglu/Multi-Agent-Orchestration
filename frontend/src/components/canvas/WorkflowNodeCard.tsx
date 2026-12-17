@@ -1,6 +1,7 @@
 "use client";
 
 import { Handle, Position, type NodeProps } from "@xyflow/react";
+import { Link2 } from "lucide-react";
 
 import { NODE_META } from "@/components/canvas/nodeMeta";
 import { WorkflowNodeType } from "@/schemas/workflow";
@@ -46,11 +47,22 @@ export function WorkflowNodeCard({ id, type, data, selected }: NodeProps) {
             {meta.title}
           </span>
         </div>
-        {status !== "idle" && (
-          <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${badge.cls}`}>
-            {badge.label}
-          </span>
-        )}
+        <div className="flex items-center gap-1">
+          {typedData.pool_node_id && (
+            <span
+              title="Linked to Node Pool"
+              className="inline-flex items-center gap-1 rounded-full border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-cyan-300"
+            >
+              <Link2 className="h-2.5 w-2.5" />
+              Pool
+            </span>
+          )}
+          {status !== "idle" && (
+            <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${badge.cls}`}>
+              {badge.label}
+            </span>
+          )}
+        </div>
       </div>
 
       <div className="mt-1.5 truncate text-sm font-semibold text-slate-100">

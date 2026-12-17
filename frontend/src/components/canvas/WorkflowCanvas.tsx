@@ -16,7 +16,12 @@ import { CheckCircle2, CopyPlus, Play, RotateCcw, Save, Zap } from "lucide-react
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type DragEvent } from "react";
 
-import { DND_NODE_MIME, isWorkflowNodeType } from "@/components/canvas/nodeMeta";
+import {
+  DND_NODE_MIME,
+  DND_POOL_NODE_MIME,
+  isPoolNodeType,
+  isWorkflowNodeType,
+} from "@/components/canvas/nodeMeta";
 import { WorkflowNodeCard } from "@/components/canvas/WorkflowNodeCard";
 import {
   HumanApprovalModal,
@@ -26,6 +31,7 @@ import {
   createWorkflow,
   executeWorkflowOnBackend,
   getStoredToken,
+  type NodePoolRecord,
   resumeDevWorkflowRun,
   resumeExecutionRun,
   streamDevWorkflowRun,
@@ -60,6 +66,7 @@ function WorkflowCanvasInner() {
     onConnect,
     selectNode,
     addNode,
+    addPoolNode,
     exportDefinition,
     loadSavedWorkflow,
     markSaved,
@@ -263,9 +270,32 @@ function WorkflowCanvasInner() {
   function handleDrop(e: DragEvent<HTMLDivElement>) {
     e.preventDefault();
     setIsDragOver(false);
+    const position = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+
+    const rawPoolNode = e.dataTransfer.getData(DND_POOL_NODE_MIME);
+    if (rawPoolNode) {
+      try {
+        const parsed = JSON.parse(rawPoolNode) as Partial<NodePoolRecord>;
+        if (
+          parsed &&
+          typeof parsed.id === "string" &&
+          typeof parsed.name === "string" &&
+          typeof parsed.node_type === "string" &&
+          isPoolNodeType(parsed.node_type) &&
+          parsed.config !== null &&
+          typeof parsed.config === "object" &&
+          !Array.isArray(parsed.config)
+        ) {
+          addPoolNode(parsed as NodePoolRecord, position);
+          return;
+        }
+      } catch {
+        // Fall through to primitive node handling if pool payload is malformed.
+      }
+    }
+
     const rawType = e.dataTransfer.getData(DND_NODE_MIME);
     if (!isWorkflowNodeType(rawType)) return;
-    const position = screenToFlowPosition({ x: e.clientX, y: e.clientY });
     addNode(rawType, position);
   }
 

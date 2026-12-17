@@ -9,9 +9,19 @@ import {
   Wrench,
 } from "lucide-react";
 
+import { type PoolNodeType } from "@/lib/api";
 import { WorkflowNodeType } from "@/schemas/workflow";
 
 export const DND_NODE_MIME = "application/x-orchestrator-node-type";
+export const DND_POOL_NODE_MIME = "application/x-workflow-pool-node";
+
+export const REUSABLE_NODE_TYPES: readonly PoolNodeType[] = [
+  "supervisor",
+  "agent",
+  "tool",
+  "router",
+  "human_approval",
+];
 
 export interface NodeMetaItem {
   title: string;
@@ -101,4 +111,8 @@ export const PALETTE_FLOW_TYPES: WorkflowNodeType[] = ["start", "end"];
 
 export function isWorkflowNodeType(value: string): value is WorkflowNodeType {
   return Object.prototype.hasOwnProperty.call(NODE_META, value);
+}
+
+export function isPoolNodeType(value: string): value is PoolNodeType {
+  return (REUSABLE_NODE_TYPES as readonly string[]).includes(value);
 }

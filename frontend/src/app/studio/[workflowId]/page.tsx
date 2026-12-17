@@ -8,6 +8,7 @@ import { WorkflowCanvas } from "@/components/canvas/WorkflowCanvas";
 import { CopilotPanel } from "@/components/copilot/CopilotPanel";
 import { NodeInspector } from "@/components/panels/NodeInspector";
 import { getStoredToken, getWorkflowById } from "@/lib/api";
+import { useNodePoolStore } from "@/stores/nodePoolStore";
 import { useWorkflowStore } from "@/stores/workflowStore";
 
 const UUID_REGEX =
@@ -18,6 +19,24 @@ export default function StudioPage() {
   const createNewWorkflow = useWorkflowStore((s) => s.createNewWorkflow);
   const loadTemplateById = useWorkflowStore((s) => s.loadTemplateById);
   const loadSavedWorkflow = useWorkflowStore((s) => s.loadSavedWorkflow);
+  const fetchPool = useNodePoolStore((s) => s.fetchPool);
+
+  useEffect(() => {
+    if (getStoredToken()) {
+      void fetchPool();
+    }
+
+    const handleWorkflowSaved = () => {
+      if (getStoredToken()) {
+        void fetchPool();
+      }
+    };
+
+    window.addEventListener("workflow:saved", handleWorkflowSaved);
+    return () => {
+      window.removeEventListener("workflow:saved", handleWorkflowSaved);
+    };
+  }, [fetchPool]);
 
   useEffect(() => {
     const wfId = params?.workflowId;

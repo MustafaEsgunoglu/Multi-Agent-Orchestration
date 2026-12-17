@@ -1,6 +1,16 @@
 "use client";
 
-import { ChevronDown, ChevronUp, Loader2, Send, Sparkles } from "lucide-react";
+import {
+  ArrowUpRight,
+  ChevronDown,
+  ChevronUp,
+  Layers,
+  Loader2,
+  PlusCircle,
+  Send,
+  Sparkles,
+} from "lucide-react";
+import { useRouter } from "next/navigation";
 import {
   type FormEvent,
   type KeyboardEvent,
@@ -10,20 +20,32 @@ import {
   useState,
 } from "react";
 
-import { generateWorkflowWithCopilot } from "@/lib/api";
+import {
+  generateWorkflowWithCopilot,
+  type ReusedPoolNodeSummary,
+  type ReusedWorkflowSummary,
+} from "@/lib/api";
 import { useWorkflowStore } from "@/stores/workflowStore";
 
 interface ChatMessage {
   role: "user" | "assistant";
   content: string;
+  reusedWorkflow?: ReusedWorkflowSummary | null;
+  reusedPoolNodes?: ReusedPoolNodeSummary[];
+  sourcePrompt?: string;
 }
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const DEFAULT_PANEL_HEIGHT = 210;
 const MIN_PANEL_HEIGHT = 150;
 const MAX_TEXTAREA_HEIGHT = 112;
 
 export function CopilotPanel() {
-  const { exportDefinition, loadDefinition } = useWorkflowStore();
+  const router = useRouter();
+  const { activeWorkflowId, nodes, edges, exportDefinition, loadDefinition } =
+    useWorkflowStore();
   const [prompt, setPrompt] = useState("");
   const [copilotModel, setCopilotModel] = useState("deepseek-chat");
   const [loading, setLoading] = useState(false);
@@ -81,33 +103,54 @@ export function CopilotPanel() {
     resizeCleanupRef.current = cleanup;
   }
 
-  async function submitPrompt() {
-    const trimmed = prompt.trim();
+  async function submitPrompt(promptText?: string, options?: { forceNew?: boolean }) {
+    const isDirectSubmit = promptText === undefined;
+    const trimmed = (promptText ?? prompt).trim();
     if (!trimmed || loading) return;
 
     setMessages((prev) => [...prev, { role: "user", content: trimmed }]);
-    setPrompt("");
-    if (textareaRef.current) {
-      textareaRef.current.style.height = "auto";
+    if (isDirectSubmit) {
+      setPrompt("");
+      if (textareaRef.current) {
+        textareaRef.current.style.height = "auto";
+      }
     }
     setLoading(true);
 
     try {
+      const isBlankCanvas = nodes.length <= 2 && edges.length === 0;
+      const currentWorkflowId = UUID_REGEX.test(activeWorkflowId)
+        ? activeWorkflowId
+        : undefined;
       const current = exportDefinition();
       const res = await generateWorkflowWithCopilot({
         prompt: trimmed,
         provider: "deepseek",
         model: copilotModel,
-        existing_workflow: current.ok ? current.definition : undefined,
+        existing_workflow: !isBlankCanvas && current.ok ? current.definition : undefined,
+        current_workflow_id: currentWorkflowId,
+        force_new: options?.forceNew ?? false,
       });
+
       const generatedWorkflow = res.workflow;
-      if (generatedWorkflow) {
+      if (res.action === "reuse_workflow" && res.reused_workflow) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: "assistant",
+            content: res.explanation,
+            reusedWorkflow: res.reused_workflow,
+            sourcePrompt: trimmed,
+          },
+        ]);
+      } else if (generatedWorkflow) {
         loadDefinition(generatedWorkflow);
         setMessages((prev) => [
           ...prev,
           {
             role: "assistant",
             content: `${res.explanation}\n\nLoaded ${generatedWorkflow.nodes.length} nodes (${res.attempts} attempt, ${res.total_tokens} tokens).`,
+            reusedPoolNodes: res.reused_pool_nodes ?? [],
           },
         ]);
       } else {
@@ -209,7 +252,57 @@ export function CopilotPanel() {
                     : "mr-auto max-w-[85%] rounded-lg border border-slate-800 bg-slate-900 px-3 py-2 text-slate-300 whitespace-pre-wrap break-words"
                 }
               >
-                {m.content}
+                <div>{m.content}</div>
+
+                {m.reusedWorkflow && (
+                  <div className="mt-2.5 rounded-lg border border-emerald-500/35 bg-emerald-950/30 p-2.5">
+                    <p className="text-[11px] font-semibold text-emerald-200">
+                      Existing Workflow Match: {m.reusedWorkflow.name}
+                    </p>
+                    {m.reusedWorkflow.description && (
+                      <p className="mt-1 text-[11px] text-slate-300">
+                        {m.reusedWorkflow.description}
+                      </p>
+                    )}
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => router.push(`/studio/${m.reusedWorkflow!.id}`)}
+                        className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-emerald-500"
+                      >
+                        <ArrowUpRight className="h-3 w-3" />
+                        Open Workflow
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading || !m.sourcePrompt}
+                        onClick={() => {
+                          if (m.sourcePrompt) {
+                            void submitPrompt(m.sourcePrompt, { forceNew: true });
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <PlusCircle className="h-3 w-3" />
+                        Create New Anyway
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {m.reusedPoolNodes && m.reusedPoolNodes.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {m.reusedPoolNodes.map((pn) => (
+                      <span
+                        key={`${pn.pool_node_id}-${pn.canvas_node_id}`}
+                        className="inline-flex items-center gap-1 rounded-full border border-cyan-500/40 bg-cyan-950/50 px-2 py-0.5 text-[10px] font-medium text-cyan-200"
+                      >
+                        <Layers className="h-2.5 w-2.5 text-cyan-400" />
+                        Reused from pool: {pn.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             ))}
             {loading && (

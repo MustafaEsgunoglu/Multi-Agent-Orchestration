@@ -60,7 +60,7 @@ def _compute_content_hash(summary_text: str) -> str:
 def _tokenize_query(query: str) -> list[str]:
     seen: set[str] = set()
     tokens: list[str] = []
-    for raw in re.findall(r"[a-zA-Z0-9_]+", query.lower()):
+    for raw in re.findall(r"\w+", query.lower()):
         if raw and raw not in seen:
             seen.add(raw)
             tokens.append(raw)

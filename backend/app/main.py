@@ -15,7 +15,7 @@ from app.api.v1.router import api_v1_router
 from app.core.config import get_settings
 from app.core.tenant import TenantContext
 from app.db.base import get_session_factory
-from app.db.models import Workspace
+from app.db.models import Tenant, Workspace
 from app.db.rls import set_tenant_context
 from app.rag.catalog import ensure_catalog_synced
 
@@ -28,19 +28,23 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         session_factory = get_session_factory()
         async with session_factory() as db:
-            workspace_pairs = (
-                await db.execute(select(Workspace.tenant_id, Workspace.id).distinct())
-            ).all()
-        for tenant_id, workspace_id in workspace_pairs:
+            tenant_ids = (await db.scalars(select(Tenant.id))).all()
+        for tenant_id in tenant_ids:
             async with session_factory() as db, db.begin():
                 await set_tenant_context(db, tenant_id)
-                ctx = TenantContext(
-                    user_id=UUID(int=0),
-                    tenant_id=tenant_id,
-                    workspace_id=workspace_id,
-                    role="system",
-                )
-                await ensure_catalog_synced(db, ctx)
+                workspace_ids = (
+                    await db.scalars(
+                        select(Workspace.id).where(Workspace.tenant_id == tenant_id)
+                    )
+                ).all()
+                for workspace_id in workspace_ids:
+                    ctx = TenantContext(
+                        user_id=UUID(int=0),
+                        tenant_id=tenant_id,
+                        workspace_id=workspace_id,
+                        role="system",
+                    )
+                    await ensure_catalog_synced(db, ctx)
     except Exception as exc:  # noqa: BLE001 - startup backfill is strictly best-effort
         logger.warning("Startup catalog backfill skipped: %s", exc)
     yield

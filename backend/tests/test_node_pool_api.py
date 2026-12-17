@@ -740,6 +740,12 @@ async def test_lifespan_catalog_backfill_is_best_effort_and_syncs_workspaces(
         async def execute(self, stmt: Any) -> _FakeResult:
             return _FakeResult([(tenant_id, workspace_id)])
 
+        async def scalars(self, stmt: Any) -> _FakeResult:
+            sql = str(stmt)
+            if "workspaces" in sql:
+                return _FakeResult([workspace_id])
+            return _FakeResult([tenant_id])
+
     async def _fake_set_tenant_context(session: Any, tid: UUID) -> None:
         set_tenants.append(tid)
 

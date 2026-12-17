@@ -4,25 +4,26 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import ValidationError
 
+from app.db.models import NodePool
 from app.engine.llm import LiteLLMClient, LLMClient
+from app.rag.catalog import CatalogMatch
 from app.schemas.workflow import WorkflowDefinition
 
 COPILOT_SYSTEM_PROMPT = """You are an expert Multi-Agent Workflow Architect.
 Given a user's natural language goal, produce a valid JSON object matching the canonical WorkflowDefinition schema.
 
 STRICT RULES:
-1. Return ONLY valid JSON with two top-level keys:
-   - "explanation": concise summary of the workflow design.
-   - "workflow": a valid WorkflowDefinition object.
-2. "workflow" MUST have:
+1. Return ONLY valid JSON.
+2. Any generated "workflow" object MUST have:
    - "schema_version": "1.0"
    - "execution_config": {"recursion_limit": 25, "timeout_seconds": 300} (recursion_limit MUST be between 1 and 50)
-   - "nodes": list of nodes, each with {"id", "type", "position": {"x", "y"}, "data": {...}}
+   - "nodes": list of nodes, each with {"id", "type", "position": {"x", "y"}, "data": {...}, "pool_node_id" (optional UUID)}
      Allowed node types: "start", "end", "supervisor", "agent", "tool", "router", "human_approval".
      MUST contain EXACTLY ONE "start" node and AT LEAST ONE "end" node.
      Node IDs must match ^[a-zA-Z0-9_-]+$ and be unique.
@@ -37,12 +38,121 @@ class CopilotGenerationError(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
+class ReusedWorkflowInfo:
+    id: UUID
+    name: str
+    description: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReusedPoolNodeInfo:
+    pool_node_id: UUID
+    canvas_node_id: str
+    name: str
+    node_type: str
+
+
+@dataclass(frozen=True, slots=True)
 class CopilotResult:
-    workflow: WorkflowDefinition
-    explanation: str
-    attempts: int
-    total_tokens: int
-    estimated_cost_usd: float
+    action: Literal["reuse_workflow", "generate_workflow"] = "generate_workflow"
+    workflow: WorkflowDefinition | None = None
+    explanation: str = ""
+    reused_workflow: ReusedWorkflowInfo | None = None
+    reused_pool_nodes: list[ReusedPoolNodeInfo] = field(default_factory=list)
+    attempts: int = 1
+    total_tokens: int = 0
+    estimated_cost_usd: float = 0.0
+
+
+def _build_system_prompt(*, allow_workflow_reuse: bool, has_pool_nodes: bool) -> str:
+    sections = [COPILOT_SYSTEM_PROMPT.rstrip()]
+    if allow_workflow_reuse:
+        sections.append(
+            "RESPONSE ACTIONS:\n"
+            '- Reuse-first rule: Inspect "Available Existing Workflows". If an existing workflow '
+            "satisfies the user's goal, reuse it by returning ONLY:\n"
+            '  {"action": "reuse_workflow", "reused_workflow_id": "<uuid>", "explanation": "..."}\n'
+            "- Otherwise, generate a new workflow by returning ONLY:\n"
+            '  {"action": "generate_workflow", "explanation": "...", "workflow": {...}}'
+        )
+    else:
+        sections.append(
+            "RESPONSE FORMAT:\n"
+            "Return ONLY valid JSON with these top-level keys:\n"
+            '  {"action": "generate_workflow", "explanation": "...", "workflow": {...}}'
+        )
+
+    if has_pool_nodes:
+        sections.append(
+            "POOL NODE REUSE:\n"
+            'Inspect "Available Pool Nodes". Whenever a node in your generated workflow matches '
+            "an available pool node's role and node type, reuse it by setting "
+            '"pool_node_id": "<uuid>" on that node (and ensure the node "type" matches the pool node).'
+        )
+
+    return "\n\n".join(sections)
+
+
+def _format_catalog_workflows(catalog_workflows: list[CatalogMatch]) -> str:
+    lines = ["Available Existing Workflows:"]
+    for match in catalog_workflows:
+        lines.append(f"- ID: {match.entity_id} | Name: {match.title}")
+        for line in match.summary_text.splitlines():
+            lines.append(f"  {line}")
+    return "\n".join(lines)
+
+
+def _format_catalog_pool_nodes(catalog_pool_nodes: list[CatalogMatch]) -> str:
+    lines = ["Available Pool Nodes:"]
+    for match in catalog_pool_nodes:
+        node_type = match.metadata.get("node_type", "unknown")
+        lines.append(f"- ID: {match.entity_id} | Type: {node_type} | Name: {match.title}")
+        for line in match.summary_text.splitlines():
+            lines.append(f"  {line}")
+    return "\n".join(lines)
+
+
+def _extract_catalog_description(match: CatalogMatch) -> str | None:
+    meta_desc = match.metadata.get("description")
+    if isinstance(meta_desc, str) and meta_desc.strip():
+        return meta_desc.strip()
+    for line in match.summary_text.splitlines():
+        if line.startswith("Description:"):
+            extracted = line.split("Description:", 1)[1].strip()
+            return extracted or None
+    return None
+
+
+def _hydrate_pool_nodes(
+    workflow: WorkflowDefinition,
+    pool_nodes_by_id: dict[UUID, NodePool] | None,
+) -> list[ReusedPoolNodeInfo]:
+    """Hydrate valid pool-backed nodes from canonical NodePool records and strip invalid IDs."""
+    pool_lookup = pool_nodes_by_id or {}
+    reused: list[ReusedPoolNodeInfo] = []
+
+    for node in workflow.nodes:
+        if node.pool_node_id is None:
+            continue
+        pool_node = pool_lookup.get(node.pool_node_id)
+        if pool_node is not None and pool_node.node_type == node.type:
+            existing_data = node.data.model_dump()
+            merged_data = {**existing_data, **(pool_node.config or {})}
+            if node.type == "supervisor":
+                merged_data["managed_agent_ids"] = list(node.data.managed_agent_ids)
+            node.data = node.data.__class__.model_validate(merged_data)
+            reused.append(
+                ReusedPoolNodeInfo(
+                    pool_node_id=pool_node.id,
+                    canvas_node_id=node.id,
+                    name=pool_node.name,
+                    node_type=pool_node.node_type,
+                )
+            )
+        else:
+            node.pool_node_id = None
+
+    return reused
 
 
 def _extract_json_object(raw_text: str) -> dict[str, Any]:
@@ -71,18 +181,34 @@ async def generate_workflow_from_prompt(
     api_key: str | None = None,
     existing_workflow: WorkflowDefinition | None = None,
     max_retries: int = 2,
+    catalog_workflows: list[CatalogMatch] | None = None,
+    catalog_pool_nodes: list[CatalogMatch] | None = None,
+    pool_nodes_by_id: dict[UUID, NodePool] | None = None,
+    force_new: bool = False,
 ) -> CopilotResult:
-    """Generate and validate a canonical WorkflowDefinition with self-healing retries."""
+    """Generate or reuse a canonical WorkflowDefinition with pool hydration and retries."""
     client = llm_client or LiteLLMClient()
-    messages: list[dict[str, str]] = [{"role": "system", "content": COPILOT_SYSTEM_PROMPT}]
+    available_workflows = list(catalog_workflows or [])
+    available_pool_nodes = list(catalog_pool_nodes or [])
+    allow_workflow_reuse = bool(available_workflows) and not force_new
+    workflow_matches_by_id = {m.entity_id: m for m in available_workflows}
 
-    user_content = f"Goal:\n{prompt}"
+    system_prompt = _build_system_prompt(
+        allow_workflow_reuse=allow_workflow_reuse,
+        has_pool_nodes=bool(available_pool_nodes),
+    )
+    messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+
+    user_parts = [f"Goal:\n{prompt}"]
+    if allow_workflow_reuse:
+        user_parts.append(_format_catalog_workflows(available_workflows))
+    if available_pool_nodes:
+        user_parts.append(_format_catalog_pool_nodes(available_pool_nodes))
     if existing_workflow is not None:
-        user_content += (
-            "\n\nExisting WorkflowDefinition JSON to modify:\n"
-            f"{existing_workflow.model_dump_json()}"
+        user_parts.append(
+            f"Existing WorkflowDefinition JSON to modify:\n{existing_workflow.model_dump_json()}"
         )
-    messages.append({"role": "user", "content": user_content})
+    messages.append({"role": "user", "content": "\n\n".join(user_parts)})
 
     total_tokens = 0
     total_cost = 0.0
@@ -102,14 +228,59 @@ async def generate_workflow_from_prompt(
 
         try:
             parsed = _extract_json_object(response.content)
+            action = parsed.get("action")
+            if action is None and ("workflow" in parsed or "nodes" in parsed):
+                action = "generate_workflow"
+
+            if action == "reuse_workflow":
+                if force_new or not available_workflows:
+                    raise ValueError("reuse_workflow is disabled; generate a new workflow instead.")
+                raw_reused_id = parsed.get("reused_workflow_id", "")
+                try:
+                    reused_id = UUID(str(raw_reused_id))
+                except (ValueError, TypeError) as exc:
+                    raise ValueError(f"Invalid reused_workflow_id: {raw_reused_id!r}") from exc
+                matched = workflow_matches_by_id.get(reused_id)
+                if matched is None:
+                    raise ValueError(
+                        f"reused_workflow_id '{reused_id}' was not found in Available Existing Workflows."
+                    )
+                explanation = str(
+                    parsed.get("explanation") or f"Reused existing workflow '{matched.title}'."
+                )
+                return CopilotResult(
+                    action="reuse_workflow",
+                    workflow=None,
+                    explanation=explanation,
+                    reused_workflow=ReusedWorkflowInfo(
+                        id=matched.entity_id,
+                        name=matched.title,
+                        description=_extract_catalog_description(matched),
+                    ),
+                    reused_pool_nodes=[],
+                    attempts=attempt,
+                    total_tokens=total_tokens,
+                    estimated_cost_usd=total_cost,
+                )
+
+            if action != "generate_workflow":
+                raise ValueError(
+                    f"Unsupported copilot action {action!r}. Expected 'generate_workflow'"
+                    + (" or 'reuse_workflow'." if allow_workflow_reuse else ".")
+                )
+
             raw_workflow = parsed.get("workflow", parsed)
             workflow = WorkflowDefinition.model_validate(raw_workflow)
+            reused_pool_nodes = _hydrate_pool_nodes(workflow, pool_nodes_by_id)
             explanation = str(
                 parsed.get("explanation") or "Generated multi-agent workflow from prompt."
             )
             return CopilotResult(
+                action="generate_workflow",
                 workflow=workflow,
                 explanation=explanation,
+                reused_workflow=None,
+                reused_pool_nodes=reused_pool_nodes,
                 attempts=attempt,
                 total_tokens=total_tokens,
                 estimated_cost_usd=total_cost,
@@ -121,7 +292,7 @@ async def generate_workflow_from_prompt(
                 {
                     "role": "user",
                     "content": (
-                        "Your previous JSON failed WorkflowDefinition schema validation:\n"
+                        "Your previous JSON failed validation:\n"
                         f"{last_error}\n\n"
                         "Fix all issues and return ONLY the corrected JSON object."
                     ),

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import importlib
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from app.core.config import Settings
+from app.db.base import Base
 from app.db.models import RLS_PROTECTED_TABLES
 from app.db.rls import build_rls_enable_sql
 from app.main import app
@@ -58,3 +61,49 @@ def test_rls_sql_generation_covers_all_tenant_tables() -> None:
         assert f'ALTER TABLE "{table}" ENABLE ROW LEVEL SECURITY;' == enable_sql
         assert f'ALTER TABLE "{table}" FORCE ROW LEVEL SECURITY;' == force_sql
         assert "app.current_tenant_id" in policy_sql
+
+
+def test_node_pool_and_catalog_models_and_rls() -> None:
+    for table_name in ("node_pool", "workflow_node_usages", "catalog_entries"):
+        assert table_name in RLS_PROTECTED_TABLES
+        assert table_name in Base.metadata.tables
+
+    node_pool_cols = set(Base.metadata.tables["node_pool"].columns.keys())
+    assert {"id", "tenant_id", "workspace_id", "node_type", "name", "description", "config", "tags", "version"}.issubset(
+        node_pool_cols
+    )
+
+    usage_table = Base.metadata.tables["workflow_node_usages"]
+    usage_cols = set(usage_table.columns.keys())
+    assert {"id", "tenant_id", "workspace_id", "workflow_id", "pool_node_id", "canvas_node_id"}.issubset(usage_cols)
+    assert any(c.name == "uq_workflow_node_usages_wf_canvas" for c in usage_table.constraints)
+
+    catalog_table = Base.metadata.tables["catalog_entries"]
+    catalog_cols = set(catalog_table.columns.keys())
+    assert {
+        "id",
+        "tenant_id",
+        "workspace_id",
+        "entity_type",
+        "entity_id",
+        "title",
+        "summary_text",
+        "metadata_json",
+        "content_hash",
+        "embedding",
+        "embedding_model",
+        "search_vector",
+    }.issubset(catalog_cols)
+    assert any(c.name == "uq_catalog_entries_scope_entity" for c in catalog_table.constraints)
+
+
+def test_settings_openai_api_key_default() -> None:
+    assert Settings().openai_api_key is None
+
+
+def test_alembic_0002_migration_metadata() -> None:
+    migration = importlib.import_module("app.db.alembic.versions.0002_node_pool_and_catalog")
+    assert migration.revision == "0002_node_pool_and_catalog"
+    assert migration.down_revision == "0001_initial_schema_with_rls"
+    assert callable(migration.upgrade)
+    assert callable(migration.downgrade)

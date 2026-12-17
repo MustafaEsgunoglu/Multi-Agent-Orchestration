@@ -8,8 +8,8 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -25,6 +25,9 @@ RLS_PROTECTED_TABLES: tuple[str, ...] = (
     "knowledge_documents",
     "document_chunks",
     "mcp_servers",
+    "node_pool",
+    "workflow_node_usages",
+    "catalog_entries",
 )
 
 
@@ -159,3 +162,58 @@ class McpServer(TenantScopedMixin, Base):
     endpoint_or_command: Mapped[str] = mapped_column(Text, nullable=False)
     encrypted_auth_headers: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class NodePool(TenantScopedMixin, Base):
+    """Reusable node templates scoped to a tenant workspace."""
+
+    __tablename__ = "node_pool"
+
+    node_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    tags: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+
+class WorkflowNodeUsage(TenantScopedMixin, Base):
+    """Tracks which canvas nodes in a workflow are backed by a NodePool entry."""
+
+    __tablename__ = "workflow_node_usages"
+    __table_args__ = (
+        UniqueConstraint("workflow_id", "canvas_node_id", name="uq_workflow_node_usages_wf_canvas"),
+    )
+
+    workflow_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("workflows.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    pool_node_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("node_pool.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    canvas_node_id: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class CatalogEntry(TenantScopedMixin, Base):
+    """Unified semantic + full-text catalog index for pool nodes and workflows."""
+
+    __tablename__ = "catalog_entries"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "workspace_id",
+            "entity_type",
+            "entity_id",
+            name="uq_catalog_entries_scope_entity",
+        ),
+    )
+
+    entity_type: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    entity_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    summary_text: Mapped[str] = mapped_column(Text, nullable=False)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(1536), nullable=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    search_vector: Mapped[Any | None] = mapped_column(TSVECTOR, nullable=True)

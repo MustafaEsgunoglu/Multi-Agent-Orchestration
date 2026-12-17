@@ -12,8 +12,18 @@ from alembic import op
 from pgvector.sqlalchemy import Vector
 from sqlalchemy.dialects import postgresql
 
-from app.db.models import RLS_PROTECTED_TABLES
 from app.db.rls import build_rls_enable_sql
+
+_INITIAL_RLS_TABLES: tuple[str, ...] = (
+    "workspaces",
+    "api_keys",
+    "workflows",
+    "execution_runs",
+    "run_steps",
+    "knowledge_documents",
+    "document_chunks",
+    "mcp_servers",
+)
 
 revision = "0001_initial_schema_with_rls"
 down_revision = None
@@ -207,14 +217,14 @@ def upgrade() -> None:
     op.create_index("ix_mcp_servers_tenant_id", "mcp_servers", ["tenant_id"])
     op.create_index("ix_mcp_servers_workspace_id", "mcp_servers", ["workspace_id"])
 
-    # Enable & force PostgreSQL Row-Level Security on every tenant-scoped table
-    for table_name in RLS_PROTECTED_TABLES:
+    # Enable & force PostgreSQL Row-Level Security on every initial tenant-scoped table
+    for table_name in _INITIAL_RLS_TABLES:
         for stmt in build_rls_enable_sql(table_name):
             op.execute(stmt)
 
 
 def downgrade() -> None:
-    for table_name in reversed(RLS_PROTECTED_TABLES):
+    for table_name in reversed(_INITIAL_RLS_TABLES):
         op.execute(f'DROP POLICY IF EXISTS "{table_name}_tenant_isolation_policy" ON "{table_name}";')
 
     for table_name in (

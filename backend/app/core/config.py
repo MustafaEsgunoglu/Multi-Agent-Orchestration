@@ -45,6 +45,7 @@ class Settings(BaseSettings):
 
     # Optional provider fallback key for local development (never logged)
     deepseek_api_key: str | None = None
+    openai_api_key: str | None = None
 
 
 @lru_cache

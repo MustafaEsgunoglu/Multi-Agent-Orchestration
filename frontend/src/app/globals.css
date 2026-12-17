@@ -10,14 +10,28 @@
 }
 
 /* React Flow dark studio overrides */
+.react-flow,
+.react-flow.dark {
+  --xy-controls-button-background-color: #0f172a;
+  --xy-controls-button-background-color-hover: #1e293b;
+  --xy-controls-button-color: #e2e8f0;
+  --xy-controls-button-color-hover: #f8fafc;
+  --xy-controls-button-border-color: #1e293b;
+  --xy-minimap-background-color: #0f172a;
+}
+
 .react-flow__controls {
-  @apply border border-slate-800 bg-slate-900/95 shadow-lg rounded-lg overflow-hidden;
+  @apply overflow-hidden rounded-lg border border-slate-800 bg-slate-900/95 shadow-lg;
 }
 
 .react-flow__controls-button {
-  @apply bg-slate-900 text-slate-200 border-b border-slate-800 hover:bg-slate-800;
+  @apply border-b border-slate-800 bg-slate-900 text-slate-200 hover:bg-slate-800 hover:text-white;
+}
+
+.react-flow__controls-button svg {
+  fill: currentColor;
 }
 
 .react-flow__minimap {
-  @apply border border-slate-800 bg-slate-900/95 rounded-lg overflow-hidden;
+  @apply overflow-hidden rounded-lg border border-slate-800 bg-slate-900/95;
 }

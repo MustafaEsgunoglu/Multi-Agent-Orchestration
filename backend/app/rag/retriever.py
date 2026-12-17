@@ -28,6 +28,7 @@ class EmbeddingClient(Protocol):
         *,
         model: str = "text-embedding-3-small",
         api_key: str | None = None,
+        dimensions: int | None = None,
     ) -> list[list[float]]: ...
 
 
@@ -40,12 +41,15 @@ class LiteLLMEmbeddingClient:
         *,
         model: str = "text-embedding-3-small",
         api_key: str | None = None,
+        dimensions: int | None = None,
     ) -> list[list[float]]:
         import litellm
 
         kwargs: dict = {"model": model, "input": texts}
         if api_key:
             kwargs["api_key"] = api_key
+        if dimensions is not None:
+            kwargs["dimensions"] = dimensions
         response = await litellm.aembedding(**kwargs)
         return [list(item["embedding"]) for item in response.data]
 

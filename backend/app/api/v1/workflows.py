@@ -12,6 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.tenant import TenantContext, get_current_tenant_context
 from app.db.models import Workflow
 from app.db.rls import get_tenant_db
+from app.engine.pool_resolver import resolve_workflow_pool_nodes, sync_workflow_node_usages
+from app.rag.catalog import (
+    ENTITY_TYPE_WORKFLOW,
+    delete_catalog_entry,
+    upsert_workflow_catalog,
+)
 from app.schemas.workflow import (
     WorkflowCreateRequest,
     WorkflowDefinition,
@@ -40,6 +46,25 @@ async def validate_workflow_definition(definition: WorkflowDefinition) -> dict[s
     }
 
 
+async def _to_resolved_workflow_response(
+    db: AsyncSession,
+    ctx: TenantContext,
+    workflow: Workflow,
+) -> WorkflowResponse:
+    """Build WorkflowResponse with live NodePool overlay without mutating ORM definition."""
+    resolved_def = await resolve_workflow_pool_nodes(db, ctx, workflow.definition)
+    return WorkflowResponse(
+        id=workflow.id,
+        tenant_id=workflow.tenant_id,
+        workspace_id=workflow.workspace_id,
+        name=workflow.name,
+        description=workflow.description,
+        definition=resolved_def,
+        version=workflow.version,
+        is_active=workflow.is_active,
+    )
+
+
 @router.post("", response_model=WorkflowResponse, status_code=status.HTTP_201_CREATED)
 async def create_workflow(
     payload: WorkflowCreateRequest,
@@ -56,7 +81,9 @@ async def create_workflow(
     )
     db.add(workflow)
     await db.flush()
-    return WorkflowResponse.model_validate(workflow)
+    await sync_workflow_node_usages(db, ctx, workflow.id, payload.definition)
+    await upsert_workflow_catalog(db, ctx, workflow)
+    return await _to_resolved_workflow_response(db, ctx, workflow)
 
 
 @router.get("", response_model=list[WorkflowResponse])
@@ -69,7 +96,7 @@ async def list_workflows(
         .where(Workflow.tenant_id == ctx.tenant_id, Workflow.workspace_id == ctx.workspace_id)
         .order_by(Workflow.updated_at.desc())
     )
-    return [WorkflowResponse.model_validate(wf) for wf in result.all()]
+    return [await _to_resolved_workflow_response(db, ctx, wf) for wf in result.all()]
 
 
 @router.get("/{workflow_id}", response_model=WorkflowResponse)
@@ -87,7 +114,7 @@ async def get_workflow(
     )
     if workflow is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found.")
-    return WorkflowResponse.model_validate(workflow)
+    return await _to_resolved_workflow_response(db, ctx, workflow)
 
 
 @router.patch("/{workflow_id}", response_model=WorkflowResponse)
@@ -107,18 +134,26 @@ async def update_workflow(
     if workflow is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found.")
 
+    catalog_dirty = False
     if payload.name is not None:
         workflow.name = payload.name
+        catalog_dirty = True
     if payload.description is not None:
         workflow.description = payload.description
+        catalog_dirty = True
     if payload.is_active is not None:
         workflow.is_active = payload.is_active
     if payload.definition is not None:
         workflow.definition = payload.definition.model_dump(mode="json")
         workflow.version += 1
+        catalog_dirty = True
 
     await db.flush()
-    return WorkflowResponse.model_validate(workflow)
+    if payload.definition is not None:
+        await sync_workflow_node_usages(db, ctx, workflow.id, payload.definition)
+    if catalog_dirty:
+        await upsert_workflow_catalog(db, ctx, workflow)
+    return await _to_resolved_workflow_response(db, ctx, workflow)
 
 
 @router.delete("/{workflow_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -136,5 +171,6 @@ async def delete_workflow(
     )
     if workflow is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found.")
+    await delete_catalog_entry(db, ctx, ENTITY_TYPE_WORKFLOW, workflow_id)
     await db.delete(workflow)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

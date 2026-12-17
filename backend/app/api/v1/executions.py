@@ -23,6 +23,7 @@ from app.db.models import ApiKey, ExecutionRun, RunStep, Workflow
 from app.db.rls import get_tenant_db
 from app.engine.compiler import compile_workflow
 from app.engine.nodes import ExecutionRuntime
+from app.engine.pool_resolver import resolve_workflow_pool_nodes
 from app.schemas.execution import (
     ExecuteWorkflowRequest,
     ExecutionRunResponse,
@@ -109,8 +110,9 @@ async def execute_workflow(
         workspace_id=ctx.workspace_id,
         api_key_resolver=_make_api_key_resolver(db, ctx),
     )
+    resolved_def = await resolve_workflow_pool_nodes(db, ctx, workflow.definition)
     compiled = compile_workflow(
-        workflow.definition,
+        resolved_def,
         runtime,
         checkpointer=_DEFAULT_CHECKPOINTER,
     )
@@ -184,8 +186,9 @@ async def stream_workflow_execution(
         workspace_id=ctx.workspace_id,
         api_key_resolver=_make_api_key_resolver(db, ctx),
     )
+    resolved_def = await resolve_workflow_pool_nodes(db, ctx, workflow.definition)
     compiled = compile_workflow(
-        workflow.definition,
+        resolved_def,
         runtime,
         checkpointer=_DEFAULT_CHECKPOINTER,
     )
@@ -235,8 +238,9 @@ async def resume_human_approval_run(
         workspace_id=ctx.workspace_id,
         api_key_resolver=_make_api_key_resolver(db, ctx),
     )
+    resolved_def = await resolve_workflow_pool_nodes(db, ctx, workflow.definition)
     compiled = compile_workflow(
-        workflow.definition,
+        resolved_def,
         runtime,
         checkpointer=_DEFAULT_CHECKPOINTER,
     )

@@ -12,7 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.tenant import TenantContext, get_current_tenant_context
 from app.db.models import Workflow
 from app.db.rls import get_tenant_db
-from app.engine.pool_resolver import resolve_workflow_pool_nodes, sync_workflow_node_usages
+from app.engine.pool_resolver import (
+    resolve_many_workflow_pool_nodes,
+    resolve_workflow_pool_nodes,
+    sync_workflow_node_usages,
+)
 from app.rag.catalog import (
     ENTITY_TYPE_WORKFLOW,
     delete_catalog_entry,
@@ -81,7 +85,7 @@ async def create_workflow(
     )
     db.add(workflow)
     await db.flush()
-    await sync_workflow_node_usages(db, ctx, workflow.id, payload.definition)
+    await sync_workflow_node_usages(db, ctx, workflow.id, payload.definition, is_new=True)
     await upsert_workflow_catalog(db, ctx, workflow)
     return await _to_resolved_workflow_response(db, ctx, workflow)
 
@@ -96,7 +100,25 @@ async def list_workflows(
         .where(Workflow.tenant_id == ctx.tenant_id, Workflow.workspace_id == ctx.workspace_id)
         .order_by(Workflow.updated_at.desc())
     )
-    return [await _to_resolved_workflow_response(db, ctx, wf) for wf in result.all()]
+    workflows = list(result.all())
+    if not workflows:
+        return []
+    resolved_defs = await resolve_many_workflow_pool_nodes(
+        db, ctx, [wf.definition for wf in workflows]
+    )
+    return [
+        WorkflowResponse(
+            id=wf.id,
+            tenant_id=wf.tenant_id,
+            workspace_id=wf.workspace_id,
+            name=wf.name,
+            description=wf.description,
+            definition=resolved_def,
+            version=wf.version,
+            is_active=wf.is_active,
+        )
+        for wf, resolved_def in zip(workflows, resolved_defs, strict=True)
+    ]
 
 
 @router.get("/{workflow_id}", response_model=WorkflowResponse)

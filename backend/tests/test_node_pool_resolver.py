@@ -15,6 +15,7 @@ from sqlalchemy.sql.selectable import Select
 from app.core.tenant import TenantContext
 from app.db.models import WorkflowNodeUsage
 from app.engine.pool_resolver import (
+    resolve_many_workflow_pool_nodes,
     resolve_workflow_pool_nodes,
     sync_workflow_node_usages,
 )
@@ -417,3 +418,54 @@ async def test_sync_workflow_node_usages_replaces_usages_only_for_valid_tenant_p
     assert usage.workflow_id == workflow_id
     assert usage.pool_node_id == valid_pool_id
     assert usage.canvas_node_id == "agent_1"
+
+
+@pytest.mark.asyncio
+async def test_resolve_many_workflow_pool_nodes_batches_into_single_query() -> None:
+    ctx = _make_ctx()
+    pool_id = uuid4()
+    pool_rows = [
+        SimpleNamespace(
+            id=pool_id,
+            tenant_id=ctx.tenant_id,
+            workspace_id=ctx.workspace_id,
+            node_type="agent",
+            config={"label": "Batched Pool Agent"},
+        )
+    ]
+    db = FakeAsyncSession(pool_nodes=pool_rows)
+    wf1 = _sample_workflow_dict(agent_pool_id=pool_id)
+    wf2 = _sample_workflow_dict(agent_pool_id=pool_id)
+
+    resolved_list = await resolve_many_workflow_pool_nodes(db, ctx, [wf1, wf2])  # type: ignore[arg-type]
+
+    assert len(resolved_list) == 2
+    assert len(db.executed_statements) == 1
+    for wf in resolved_list:
+        agent = next(n for n in wf.nodes if n.id == "agent_1")
+        assert agent.data.label == "Batched Pool Agent"
+
+
+@pytest.mark.asyncio
+async def test_sync_workflow_node_usages_is_new_skips_delete_query() -> None:
+    ctx = _make_ctx()
+    workflow_id = uuid4()
+    valid_pool_id = uuid4()
+    db = FakeAsyncSession(
+        pool_nodes=[
+            SimpleNamespace(
+                id=valid_pool_id,
+                tenant_id=ctx.tenant_id,
+                workspace_id=ctx.workspace_id,
+                node_type="agent",
+                config={"label": "New WF Agent"},
+            )
+        ]
+    )
+    wf_def = WorkflowDefinition.model_validate(_sample_workflow_dict(agent_pool_id=valid_pool_id))
+
+    await sync_workflow_node_usages(db, ctx, workflow_id, wf_def, is_new=True)  # type: ignore[arg-type]
+
+    assert not any(isinstance(s, Delete) for s in db.executed_statements)
+    assert db.flushed is True
+    assert len(db.added) == 1

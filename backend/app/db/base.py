@@ -82,7 +82,8 @@ def get_engine() -> AsyncEngine:
         _engine = create_async_engine(
             db_url,
             echo=False,
-            pool_pre_ping=True,
+            pool_pre_ping=False,
+            pool_recycle=300,
             pool_size=5,
             max_overflow=10,
             connect_args=build_async_connect_args(db_url),

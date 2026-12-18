@@ -13,35 +13,18 @@ from app.db.models import NodePool, WorkflowNodeUsage
 from app.schemas.workflow import WorkflowDefinition
 
 
-async def resolve_workflow_pool_nodes(
-    db: AsyncSession,
-    ctx: TenantContext,
-    definition: WorkflowDefinition | dict[str, Any],
-) -> WorkflowDefinition:
-    """Overlay live NodePool configs onto workflow nodes linked via pool_node_id.
-
-    Falls back gracefully to each node's local snapshot when a pool entry is
-    missing or has a mismatched node_type, clearing `pool_node_id` in place.
-    Supervisor nodes preserve their graph-local `managed_agent_ids`.
-    """
-    wf_def = (
+def _parse_definition(definition: WorkflowDefinition | dict[str, Any]) -> WorkflowDefinition:
+    return (
         definition.model_copy(deep=True)
         if isinstance(definition, WorkflowDefinition)
         else WorkflowDefinition.model_validate(definition)
     )
 
-    pool_ids = {node.pool_node_id for node in wf_def.nodes if node.pool_node_id is not None}
-    if not pool_ids:
-        return wf_def
 
-    stmt = select(NodePool).where(
-        NodePool.id.in_(pool_ids),
-        NodePool.tenant_id == ctx.tenant_id,
-        NodePool.workspace_id == ctx.workspace_id,
-    )
-    result = await db.execute(stmt)
-    pool_by_id = {row.id: row for row in result.scalars().all()}
-
+def _apply_pool_overlay(
+    wf_def: WorkflowDefinition,
+    pool_by_id: dict[UUID, NodePool],
+) -> WorkflowDefinition:
     for node in wf_def.nodes:
         if node.pool_node_id is None:
             continue
@@ -59,20 +42,63 @@ async def resolve_workflow_pool_nodes(
     return wf_def
 
 
+async def resolve_many_workflow_pool_nodes(
+    db: AsyncSession,
+    ctx: TenantContext,
+    definitions: list[WorkflowDefinition | dict[str, Any]],
+) -> list[WorkflowDefinition]:
+    """Batch-resolve live NodePool configs across multiple workflow definitions in 1 query."""
+    parsed_defs = [_parse_definition(d) for d in definitions]
+    pool_ids = {
+        node.pool_node_id
+        for wf_def in parsed_defs
+        for node in wf_def.nodes
+        if node.pool_node_id is not None
+    }
+    if not pool_ids:
+        return parsed_defs
+
+    stmt = select(NodePool).where(
+        NodePool.id.in_(pool_ids),
+        NodePool.tenant_id == ctx.tenant_id,
+        NodePool.workspace_id == ctx.workspace_id,
+    )
+    result = await db.execute(stmt)
+    pool_by_id = {row.id: row for row in result.scalars().all()}
+    return [_apply_pool_overlay(wf_def, pool_by_id) for wf_def in parsed_defs]
+
+
+async def resolve_workflow_pool_nodes(
+    db: AsyncSession,
+    ctx: TenantContext,
+    definition: WorkflowDefinition | dict[str, Any],
+) -> WorkflowDefinition:
+    """Overlay live NodePool configs onto workflow nodes linked via pool_node_id.
+
+    Falls back gracefully to each node's local snapshot when a pool entry is
+    missing or has a mismatched node_type, clearing `pool_node_id` in place.
+    Supervisor nodes preserve their graph-local `managed_agent_ids`.
+    """
+    return (await resolve_many_workflow_pool_nodes(db, ctx, [definition]))[0]
+
+
 async def sync_workflow_node_usages(
     db: AsyncSession,
     ctx: TenantContext,
     workflow_id: UUID,
     definition: WorkflowDefinition,
+    *,
+    is_new: bool = False,
 ) -> None:
     """Replace WorkflowNodeUsage rows for a workflow from its current nodes."""
-    await db.execute(
-        delete(WorkflowNodeUsage).where(
-            WorkflowNodeUsage.workflow_id == workflow_id,
-            WorkflowNodeUsage.tenant_id == ctx.tenant_id,
-            WorkflowNodeUsage.workspace_id == ctx.workspace_id,
+    if not is_new:
+        await db.execute(
+            delete(WorkflowNodeUsage).where(
+                WorkflowNodeUsage.workflow_id == workflow_id,
+                WorkflowNodeUsage.tenant_id == ctx.tenant_id,
+                WorkflowNodeUsage.workspace_id == ctx.workspace_id,
+            )
         )
-    )
 
     candidate_pool_ids = {
         node.pool_node_id for node in definition.nodes if node.pool_node_id is not None

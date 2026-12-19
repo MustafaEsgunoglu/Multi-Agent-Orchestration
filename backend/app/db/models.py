@@ -22,6 +22,7 @@ RLS_PROTECTED_TABLES: tuple[str, ...] = (
     "workflows",
     "execution_runs",
     "run_steps",
+    "knowledge_collections",
     "knowledge_documents",
     "document_chunks",
     "mcp_servers",
@@ -123,11 +124,30 @@ class RunStep(TenantScopedMixin, Base):
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
+class KnowledgeCollection(TenantScopedMixin, Base):
+    """Logical collection/folder grouping knowledge documents for agent authorization."""
+
+    __tablename__ = "knowledge_collections"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "workspace_id", "name", name="uq_knowledge_collections_scope_name"),
+    )
+
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    color: Mapped[str] = mapped_column(String(24), nullable=False, default="sky")
+
+
 class KnowledgeDocument(TenantScopedMixin, Base):
     """Uploaded document metadata for lightweight PyMuPDF + pgvector RAG."""
 
     __tablename__ = "knowledge_documents"
 
+    collection_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("knowledge_collections.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     content_type: Mapped[str] = mapped_column(String(120), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
@@ -149,6 +169,8 @@ class DocumentChunk(TenantScopedMixin, Base):
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     embedding: Mapped[list[float] | None] = mapped_column(Vector(1536), nullable=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    search_vector: Mapped[Any | None] = mapped_column(TSVECTOR, nullable=True)
     metadata_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
 
 

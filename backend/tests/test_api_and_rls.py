@@ -107,3 +107,29 @@ def test_alembic_0002_migration_metadata() -> None:
     assert migration.down_revision == "0001_initial_schema_with_rls"
     assert callable(migration.upgrade)
     assert callable(migration.downgrade)
+
+
+def test_knowledge_collections_and_chunk_fts_models_and_rls() -> None:
+    assert "knowledge_collections" in RLS_PROTECTED_TABLES
+    assert "knowledge_collections" in Base.metadata.tables
+
+    coll_table = Base.metadata.tables["knowledge_collections"]
+    coll_cols = set(coll_table.columns.keys())
+    assert {"id", "tenant_id", "workspace_id", "name", "description", "color"}.issubset(coll_cols)
+    assert any(c.name == "uq_knowledge_collections_scope_name" for c in coll_table.constraints)
+
+    doc_table = Base.metadata.tables["knowledge_documents"]
+    assert "collection_id" in doc_table.columns
+    assert doc_table.columns["collection_id"].nullable is True
+
+    chunk_table = Base.metadata.tables["document_chunks"]
+    assert "embedding_model" in chunk_table.columns
+    assert "search_vector" in chunk_table.columns
+
+
+def test_alembic_0003_migration_metadata() -> None:
+    migration = importlib.import_module("app.db.alembic.versions.0003_knowledge_collections_and_fts")
+    assert migration.revision == "0003_knowledge_collections_and_fts"
+    assert migration.down_revision == "0002_node_pool_and_catalog"
+    assert callable(migration.upgrade)
+    assert callable(migration.downgrade)

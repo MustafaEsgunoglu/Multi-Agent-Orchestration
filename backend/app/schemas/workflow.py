@@ -62,6 +62,7 @@ class AgentNodeData(BaseNodeData, LLMConfigMixin):
     mcp_server_ids: list[UUID] = Field(default_factory=list)
     rag_enabled: bool = False
     rag_top_k: int = Field(default=5, ge=1, le=20)
+    rag_collection_ids: list[UUID] = Field(default_factory=list)
     structured_output_schema: dict[str, Any] | None = None
 
 
@@ -71,6 +72,8 @@ class ToolNodeData(BaseNodeData):
     openapi_spec_url: str | None = None
     operation_name: str | None = Field(default=None, max_length=120)
     static_params: dict[str, Any] = Field(default_factory=dict)
+    rag_collection_ids: list[UUID] = Field(default_factory=list)
+    rag_top_k: int = Field(default=5, ge=1, le=20)
 
 
 class RouterRoute(BaseModel):

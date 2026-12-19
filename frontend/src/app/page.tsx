@@ -4,12 +4,14 @@ import { ArrowRight, Bot, Database, FilePlus2, ShieldCheck, Trash2, Workflow } f
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import {
   deleteWorkflowRecord,
   getStoredToken,
   listWorkflows,
   WorkflowRecord,
 } from "@/lib/api";
+import { WORKFLOW_TEMPLATES } from "@/stores/workflowStore";
 
 const TEMPLATES = [
   {
@@ -17,20 +19,23 @@ const TEMPLATES = [
     name: "Customer Support Multi-Agent Flow",
     description:
       "Lead Supervisor routing between a pgvector RAG Researcher and an MCP Action Agent with Human-in-the-Loop approval.",
-    nodes: 6,
+    nodes: WORKFLOW_TEMPLATES.starter?.definition.nodes.length ?? 0,
   },
   {
     id: "research-pipeline",
     name: "Document Analysis & Synthesis",
     description:
       "PyMuPDF + pgvector document retrieval pipeline with cost guardrails and structured JSON output.",
-    nodes: 4,
+    nodes: WORKFLOW_TEMPLATES["research-pipeline"]?.definition.nodes.length ?? 0,
   },
 ];
 
 export default function DashboardPage() {
   const [savedWorkflows, setSavedWorkflows] = useState<WorkflowRecord[]>([]);
   const [signedIn, setSignedIn] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<WorkflowRecord | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   async function refreshWorkflows() {
     if (!getStoredToken()) {
@@ -51,11 +56,26 @@ export default function DashboardPage() {
     void refreshWorkflows();
   }, []);
 
-  async function handleDelete(e: React.MouseEvent, id: string) {
+  function handleRequestDelete(e: React.MouseEvent, wf: WorkflowRecord) {
     e.preventDefault();
     e.stopPropagation();
-    await deleteWorkflowRecord(id);
-    await refreshWorkflows();
+    setDeleteError(null);
+    setDeleteTarget(wf);
+  }
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await deleteWorkflowRecord(deleteTarget.id);
+      await refreshWorkflows();
+      setDeleteTarget(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : "Failed to delete workflow");
+    } finally {
+      setDeleting(false);
+    }
   }
 
   return (
@@ -87,7 +107,7 @@ export default function DashboardPage() {
             className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-slate-100 transition hover:border-sky-500/60 hover:bg-slate-800"
           >
             <FilePlus2 className="h-4 w-4 text-sky-400" />
-            + New Workflow
+            New Workflow
           </Link>
         </div>
       </section>
@@ -142,8 +162,9 @@ export default function DashboardPage() {
                       </span>
                       <button
                         type="button"
-                        onClick={(e) => void handleDelete(e, wf.id)}
+                        onClick={(e) => handleRequestDelete(e, wf)}
                         title="Delete workflow"
+                        aria-label={`Delete ${wf.name}`}
                         className="rounded p-1 text-slate-500 hover:bg-rose-950/60 hover:text-rose-400"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -184,6 +205,27 @@ export default function DashboardPage() {
           ))}
         </div>
       </section>
+
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        title="Delete Workflow"
+        description={
+          <>
+            Are you sure you want to delete{" "}
+            <span className="font-medium text-slate-200">
+              &ldquo;{deleteTarget?.name || "Untitled Workflow"}&rdquo;
+            </span>
+            ? This action cannot be undone.
+          </>
+        }
+        confirmLabel={deleting ? "Deleting..." : "Delete"}
+        cancelLabel="Cancel"
+        variant="danger"
+        busy={deleting}
+        error={deleteError}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

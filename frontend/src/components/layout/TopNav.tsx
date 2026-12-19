@@ -1,10 +1,11 @@
 "use client";
 
-import { AlertTriangle, Check, ChevronDown, FilePlus2, LogIn, LogOut, Trash2, User } from "lucide-react";
+import { Check, ChevronDown, FilePlus2, LogIn, LogOut, Trash2, User } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
+import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import {
   clearStoredToken,
   deleteWorkflowRecord,
@@ -14,6 +15,8 @@ import {
   UserMeRecord,
   WorkflowRecord,
 } from "@/lib/api";
+import { useKnowledgeStore } from "@/stores/knowledgeStore";
+import { useNodePoolStore } from "@/stores/nodePoolStore";
 import {
   LAST_WORKFLOW_STORAGE_KEY,
   useWorkflowStore,
@@ -38,6 +41,7 @@ export function TopNav() {
   const [savedWorkflows, setSavedWorkflows] = useState<WorkflowRecord[]>([]);
   const [loadingList, setLoadingList] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [newWorkflowConfirmOpen, setNewWorkflowConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
@@ -77,17 +81,6 @@ export function TopNav() {
     return () => window.removeEventListener("workflow:saved", handleWorkflowSaved);
   }, []);
 
-  useEffect(() => {
-    if (!deleteModalOpen) return;
-    function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape" && !deleting) {
-        setDeleteModalOpen(false);
-      }
-    }
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [deleteModalOpen, deleting]);
-
   async function toggleSwitcher() {
     const nextOpen = !menuOpen;
     setMenuOpen(nextOpen);
@@ -110,10 +103,9 @@ export function TopNav() {
   }
 
   function handleNewWorkflow() {
-    if (
-      isDirty &&
-      !window.confirm("You have unsaved changes. Start a new blank workflow anyway?")
-    ) {
+    if (isDirty) {
+      setMenuOpen(false);
+      setNewWorkflowConfirmOpen(true);
       return;
     }
     createNewWorkflow();
@@ -121,8 +113,16 @@ export function TopNav() {
     router.push("/studio/new");
   }
 
+  function handleConfirmNewWorkflow() {
+    setNewWorkflowConfirmOpen(false);
+    createNewWorkflow();
+    router.push("/studio/new");
+  }
+
   function handleSignOut() {
     clearStoredToken();
+    useNodePoolStore.getState().reset();
+    useKnowledgeStore.getState().reset();
     setUser(null);
     setSavedWorkflows([]);
     router.push("/");
@@ -160,13 +160,15 @@ export function TopNav() {
       : "Unsaved draft / template";
 
   return (
-    <header className="relative z-40 flex h-14 items-center justify-between border-b border-slate-800 bg-slate-950/90 px-6">
-      <div className="flex items-center gap-3">
+    <header className="relative z-40 flex h-14 items-center justify-between gap-4 border-b border-slate-800 bg-slate-950/90 px-6">
+      <div className="flex min-w-0 items-center gap-3">
         <Link href="/" className="flex items-center gap-2.5 font-semibold tracking-tight">
           <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-sky-600 text-xs font-bold text-white">
             MA
           </span>
-          <span className="text-sm text-slate-100">Multi-Agent Orchestrator</span>
+          <span className={isStudio ? "hidden text-sm text-slate-100 xl:inline" : "text-sm text-slate-100"}>
+            Multi-Agent Orchestrator
+          </span>
         </Link>
 
         {isStudio && (
@@ -209,7 +211,7 @@ export function TopNav() {
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-sky-300 transition hover:bg-slate-800/80"
                     >
                       <FilePlus2 className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-                      <span>+ New Blank Workflow</span>
+                      <span>New Blank Workflow</span>
                     </button>
                   </div>
 
@@ -305,7 +307,7 @@ export function TopNav() {
         )}
       </div>
 
-      <nav className="flex items-center gap-5 text-xs font-medium text-slate-300">
+      <nav className="flex shrink-0 items-center gap-5 whitespace-nowrap text-xs font-medium text-slate-300">
         <Link href="/" className={pathname === "/" ? "text-sky-400" : "hover:text-sky-400"}>
           Dashboard
         </Link>
@@ -338,6 +340,7 @@ export function TopNav() {
               type="button"
               onClick={handleSignOut}
               title="Sign Out"
+              aria-label="Sign out"
               className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2 py-1 text-slate-300 hover:border-rose-500/50 hover:text-rose-300"
             >
               <LogOut className="h-3.5 w-3.5" />
@@ -354,64 +357,37 @@ export function TopNav() {
         )}
       </nav>
 
-      {deleteModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
-          onClick={() => {
-            if (!deleting) setDeleteModalOpen(false);
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="delete-workflow-title"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-950 p-5 shadow-2xl"
-          >
-            <div className="flex items-start gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-rose-500/30 bg-rose-500/10">
-                <AlertTriangle className="h-5 w-5 text-rose-400" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h2 id="delete-workflow-title" className="text-sm font-semibold text-slate-100">
-                  Workflow&apos;u Sil
-                </h2>
-                <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
-                  <span className="font-medium text-slate-200">
-                    &ldquo;{workflowName || "Untitled Workflow"}&rdquo;
-                  </span>{" "}
-                  workflow&apos;unu silmek istediğinize emin misiniz? Bu işlem geri alınamaz.
-                </p>
-              </div>
-            </div>
+      <ConfirmModal
+        open={deleteModalOpen}
+        title="Delete Workflow"
+        description={
+          <>
+            Are you sure you want to delete{" "}
+            <span className="font-medium text-slate-200">
+              &ldquo;{workflowName || "Untitled Workflow"}&rdquo;
+            </span>
+            ? This action cannot be undone.
+          </>
+        }
+        confirmLabel={deleting ? "Deleting..." : "Delete"}
+        cancelLabel="Cancel"
+        variant="danger"
+        busy={deleting}
+        error={deleteError}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={() => setDeleteModalOpen(false)}
+      />
 
-            {deleteError && (
-              <div className="mt-3 rounded-lg border border-rose-500/40 bg-rose-950/60 px-3 py-2 text-xs text-rose-300">
-                {deleteError}
-              </div>
-            )}
-
-            <div className="mt-5 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => setDeleteModalOpen(false)}
-                className="rounded-md border border-slate-700 bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800 disabled:opacity-50"
-              >
-                Hayır
-              </button>
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => void handleConfirmDelete()}
-                className="rounded-md bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-500 disabled:opacity-50"
-              >
-                {deleting ? "Siliniyor..." : "Evet, Sil"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmModal
+        open={newWorkflowConfirmOpen}
+        title="Unsaved Changes"
+        description="You have unsaved changes. Start a new blank workflow anyway?"
+        confirmLabel="Start Blank Workflow"
+        cancelLabel="Cancel"
+        variant="warning"
+        onConfirm={handleConfirmNewWorkflow}
+        onCancel={() => setNewWorkflowConfirmOpen(false)}
+      />
     </header>
   );
 }

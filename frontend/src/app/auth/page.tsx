@@ -46,7 +46,10 @@ export default function AuthPage() {
         <div className="mb-6 flex rounded-lg border border-slate-800 bg-slate-900 p-1 text-xs font-medium">
           <button
             type="button"
-            onClick={() => setMode("register")}
+            onClick={() => {
+              setMode("register");
+              setError(null);
+            }}
             className={`flex-1 rounded-md py-2 transition ${
               mode === "register" ? "bg-sky-600 text-white" : "text-slate-400 hover:text-slate-200"
             }`}
@@ -55,7 +58,10 @@ export default function AuthPage() {
           </button>
           <button
             type="button"
-            onClick={() => setMode("login")}
+            onClick={() => {
+              setMode("login");
+              setError(null);
+            }}
             className={`flex-1 rounded-md py-2 transition ${
               mode === "login" ? "bg-sky-600 text-white" : "text-slate-400 hover:text-slate-200"
             }`}

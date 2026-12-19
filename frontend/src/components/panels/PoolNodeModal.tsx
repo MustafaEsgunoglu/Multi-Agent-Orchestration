@@ -5,8 +5,13 @@ import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 
 import { NODE_META } from "@/components/canvas/nodeMeta";
-import { PROVIDER_MODELS } from "@/components/panels/NodeInspector";
 import { getStoredToken, type NodePoolRecord } from "@/lib/api";
+import {
+  PROVIDER_LABELS,
+  PROVIDER_MODELS,
+  TOOL_KINDS,
+  getCollectionColorMeta,
+} from "@/lib/uiConstants";
 import { useKnowledgeStore } from "@/stores/knowledgeStore";
 import { useNodePoolStore } from "@/stores/nodePoolStore";
 import { useWorkflowStore } from "@/stores/workflowStore";
@@ -16,18 +21,6 @@ export interface PoolNodeModalProps {
   poolNode: NodePoolRecord;
   onClose: () => void;
 }
-
-const PROVIDER_LABELS: Record<string, string> = {
-  deepseek: "DeepSeek",
-  openai: "OpenAI",
-  anthropic: "Anthropic",
-  google: "Google Gemini",
-  groq: "Groq",
-  mistral: "Mistral",
-  openrouter: "OpenRouter",
-};
-
-const TOOL_KINDS = ["mcp", "openapi", "rag", "http"] as const;
 
 export function PoolNodeModal({ mode, poolNode, onClose }: PoolNodeModalProps) {
   const updateItem = useNodePoolStore((s) => s.updateItem);
@@ -279,18 +272,7 @@ export function PoolNodeModal({ mode, poolNode, onClose }: PoolNodeModalProps) {
           <div className="max-h-36 space-y-1 overflow-y-auto pr-1">
             {collections.map((col) => {
               const checked = ragCollectionIds.includes(col.id);
-              const dotClass =
-                col.color === "emerald"
-                  ? "bg-emerald-400"
-                  : col.color === "amber"
-                    ? "bg-amber-400"
-                    : col.color === "violet"
-                      ? "bg-violet-400"
-                      : col.color === "rose"
-                        ? "bg-rose-400"
-                        : col.color === "slate"
-                          ? "bg-slate-400"
-                          : "bg-sky-400";
+              const dotClass = getCollectionColorMeta(col.color).dot;
               return (
                 <label
                   key={col.id}

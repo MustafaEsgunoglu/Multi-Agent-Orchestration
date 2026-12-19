@@ -14,45 +14,15 @@ import { type FormEvent, useEffect, useState } from "react";
 import { isPoolNodeType } from "@/components/canvas/nodeMeta";
 import { PoolNodeModal } from "@/components/panels/PoolNodeModal";
 import { getStoredToken } from "@/lib/api";
+import {
+  PROVIDER_LABELS,
+  PROVIDER_MODELS,
+  TOOL_KINDS,
+  getCollectionColorMeta,
+} from "@/lib/uiConstants";
 import { useKnowledgeStore } from "@/stores/knowledgeStore";
 import { useNodePoolStore } from "@/stores/nodePoolStore";
 import { useWorkflowStore } from "@/stores/workflowStore";
-
-export const PROVIDER_MODELS: Record<string, { id: string; label: string }[]> = {
-  deepseek: [
-    { id: "deepseek-chat", label: "deepseek-chat (V3)" },
-    { id: "deepseek-reasoner", label: "deepseek-reasoner (R1)" },
-  ],
-  openai: [
-    { id: "gpt-4o-mini", label: "gpt-4o-mini" },
-    { id: "gpt-4o", label: "gpt-4o" },
-    { id: "o3-mini", label: "o3-mini" },
-    { id: "gpt-4.1-mini", label: "gpt-4.1-mini" },
-  ],
-  anthropic: [
-    { id: "claude-3-5-sonnet-20241022", label: "Claude 3.5 Sonnet" },
-    { id: "claude-3-5-haiku-20241022", label: "Claude 3.5 Haiku" },
-    { id: "claude-3-7-sonnet-20250219", label: "Claude 3.7 Sonnet" },
-  ],
-  google: [
-    { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
-    { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
-    { id: "gemini-2.0-flash", label: "Gemini 2.0 Flash" },
-  ],
-  groq: [
-    { id: "llama-3.3-70b-versatile", label: "Llama 3.3 70B" },
-    { id: "deepseek-r1-distill-llama-70b", label: "DeepSeek R1 Distill 70B" },
-  ],
-  mistral: [
-    { id: "mistral-large-latest", label: "Mistral Large" },
-    { id: "mistral-small-latest", label: "Mistral Small" },
-  ],
-  openrouter: [
-    { id: "deepseek/deepseek-chat", label: "DeepSeek Chat (OR)" },
-    { id: "anthropic/claude-3.5-sonnet", label: "Claude 3.5 Sonnet (OR)" },
-    { id: "openai/gpt-4o-mini", label: "GPT-4o Mini (OR)" },
-  ],
-};
 
 export function NodeInspector() {
   const {
@@ -108,7 +78,7 @@ export function NodeInspector() {
   const currentModel = String(selected?.data.model || "deepseek-chat");
   const presetModels = PROVIDER_MODELS[currentProvider] ?? [];
   const isCustomModel =
-    presetModels.length > 0 && !presetModels.some((m) => m.id === currentModel);
+    presetModels.length === 0 || !presetModels.some((m) => m.id === currentModel);
 
   const lockedInputClass = isLinked
     ? "cursor-not-allowed border-slate-800 bg-slate-900/50 text-slate-400 opacity-75"
@@ -151,18 +121,7 @@ export function NodeInspector() {
           <div className="max-h-40 space-y-1 overflow-y-auto pr-1">
             {collections.map((col) => {
               const checked = selectedCollectionIds.includes(col.id);
-              const dotClass =
-                col.color === "emerald"
-                  ? "bg-emerald-400"
-                  : col.color === "amber"
-                    ? "bg-amber-400"
-                    : col.color === "violet"
-                      ? "bg-violet-400"
-                      : col.color === "rose"
-                        ? "bg-rose-400"
-                        : col.color === "slate"
-                          ? "bg-slate-400"
-                          : "bg-sky-400";
+              const dotClass = getCollectionColorMeta(col.color).dot;
               return (
                 <label
                   key={col.id}
@@ -367,13 +326,12 @@ export function NodeInspector() {
                       }}
                       className={`w-full rounded-md border px-2.5 py-1.5 focus:outline-none ${lockedInputClass}`}
                     >
-                      <option value="deepseek">DeepSeek</option>
-                      <option value="openai">OpenAI</option>
-                      <option value="anthropic">Anthropic</option>
-                      <option value="google">Google Gemini</option>
-                      <option value="groq">Groq</option>
-                      <option value="mistral">Mistral</option>
-                      <option value="openrouter">OpenRouter</option>
+                      {Object.keys(PROVIDER_MODELS).map((key) => (
+                        <option key={key} value={key}>
+                          {PROVIDER_LABELS[key] ?? key}
+                        </option>
+                      ))}
+                      <option value="custom">{PROVIDER_LABELS.custom}</option>
                     </select>
                   </div>
 
@@ -456,9 +414,12 @@ export function NodeInspector() {
                       max={20}
                       disabled={isLinked}
                       value={Number(selected.data.rag_top_k ?? 5)}
-                      onChange={(e) =>
-                        updateNodeData(selected.id, { rag_top_k: Number(e.target.value) })
-                      }
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        updateNodeData(selected.id, {
+                          rag_top_k: Math.max(1, Math.min(20, Number.isNaN(val) ? 5 : Math.round(val))),
+                        });
+                      }}
                       className={`w-full rounded border px-2.5 py-1 focus:outline-none ${
                         isLinked
                           ? "cursor-not-allowed border-slate-800 bg-slate-950/60 text-slate-400"
@@ -471,32 +432,71 @@ export function NodeInspector() {
               </div>
             )}
 
-            {selected.type === "tool" && selected.data.tool_kind === "rag" && (
-              <div
-                className={`rounded-lg border border-slate-800 bg-slate-900/70 p-3 ${
-                  isLinked ? "opacity-75" : ""
-                }`}
-              >
-                <div className="mb-1 text-[11px] font-medium text-slate-200">
-                  RAG Search Settings
+            {selected.type === "tool" && (
+              <div className="space-y-3">
+                <div>
+                  <label className="mb-1 block font-medium text-slate-300">Tool Kind</label>
+                  <select
+                    disabled={isLinked}
+                    value={String(selected.data.tool_kind || "mcp")}
+                    onChange={(e) => updateNodeData(selected.id, { tool_kind: e.target.value })}
+                    className={`w-full rounded-md border px-2.5 py-1.5 focus:outline-none ${lockedInputClass}`}
+                  >
+                    {TOOL_KINDS.map((kind) => (
+                      <option key={kind} value={kind}>
+                        {kind.toUpperCase()}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-                <label className="mb-1 block text-[11px] text-slate-400">Top-K Chunks</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={20}
-                  disabled={isLinked}
-                  value={Number(selected.data.rag_top_k ?? 5)}
-                  onChange={(e) =>
-                    updateNodeData(selected.id, { rag_top_k: Number(e.target.value) })
-                  }
-                  className={`w-full rounded border px-2.5 py-1 focus:outline-none ${
-                    isLinked
-                      ? "cursor-not-allowed border-slate-800 bg-slate-950/60 text-slate-400"
-                      : "border-slate-700 bg-slate-950 text-slate-100"
-                  }`}
-                />
-                {renderAuthorizedCollectionsSection()}
+
+                <div>
+                  <label className="mb-1 block font-medium text-slate-300">Operation Name</label>
+                  <input
+                    type="text"
+                    disabled={isLinked}
+                    value={String(selected.data.operation_name || "")}
+                    placeholder="e.g. cosine_search"
+                    onChange={(e) =>
+                      updateNodeData(selected.id, {
+                        operation_name: e.target.value.trim() ? e.target.value : null,
+                      })
+                    }
+                    className={`w-full rounded-md border px-3 py-1.5 font-mono focus:outline-none ${lockedInputClass}`}
+                  />
+                </div>
+
+                {selected.data.tool_kind === "rag" && (
+                  <div
+                    className={`rounded-lg border border-slate-800 bg-slate-900/70 p-3 ${
+                      isLinked ? "opacity-75" : ""
+                    }`}
+                  >
+                    <div className="mb-1 text-[11px] font-medium text-slate-200">
+                      RAG Search Settings
+                    </div>
+                    <label className="mb-1 block text-[11px] text-slate-400">Top-K Chunks</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      disabled={isLinked}
+                      value={Number(selected.data.rag_top_k ?? 5)}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        updateNodeData(selected.id, {
+                          rag_top_k: Math.max(1, Math.min(20, Number.isNaN(val) ? 5 : Math.round(val))),
+                        });
+                      }}
+                      className={`w-full rounded border px-2.5 py-1 focus:outline-none ${
+                        isLinked
+                          ? "cursor-not-allowed border-slate-800 bg-slate-950/60 text-slate-400"
+                          : "border-slate-700 bg-slate-950 text-slate-100"
+                      }`}
+                    />
+                    {renderAuthorizedCollectionsSection()}
+                  </div>
+                )}
               </div>
             )}
 

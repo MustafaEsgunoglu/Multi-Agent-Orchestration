@@ -72,13 +72,14 @@ export function WorkflowNodeCard({ id, type, data, selected }: NodeProps) {
       {typedData.model && (
         <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-400">
           <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
-            {String(typedData.provider || "openai")}
+            {String(typedData.provider || "deepseek")}
           </span>
           <span className="truncate font-mono">{String(typedData.model)}</span>
         </div>
       )}
 
-      {typedData.rag_enabled && (
+      {(Boolean(typedData.rag_enabled) ||
+        (nodeType === "tool" && typedData.tool_kind === "rag")) && (
         <div className="mt-1.5 inline-flex items-center rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
           pgvector RAG (top-{String(typedData.rag_top_k ?? 5)})
         </div>

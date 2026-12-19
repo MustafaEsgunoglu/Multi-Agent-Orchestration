@@ -1,6 +1,7 @@
 "use client";
 
-import { GripVertical, Pencil, Search, Trash2 } from "lucide-react";
+import { GripVertical, LogIn, Pencil, Search, Trash2 } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
 import {
@@ -108,9 +109,11 @@ export function NodePalette() {
             }`}
           >
             <span>Node Pool</span>
-            <span className="rounded-full bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300">
-              {items.length}
-            </span>
+            {hasToken && (
+              <span className="rounded-full bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300">
+                {items.length}
+              </span>
+            )}
           </button>
         </div>
       </div>
@@ -163,7 +166,14 @@ export function NodePalette() {
           {!hasToken ? (
             <div className="p-3">
               <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-3 text-center text-xs leading-relaxed text-slate-400">
-                Sign in to save &amp; share reusable nodes.
+                <p>Sign in to save &amp; share reusable nodes.</p>
+                <Link
+                  href="/auth"
+                  className="mt-3 inline-flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-sky-500"
+                >
+                  <LogIn className="h-4 w-4" />
+                  Sign In
+                </Link>
               </div>
             </div>
           ) : (

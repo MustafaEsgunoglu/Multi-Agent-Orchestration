@@ -12,7 +12,7 @@ import {
   useReactFlow,
   type NodeTypes,
 } from "@xyflow/react";
-import { CheckCircle2, CopyPlus, Play, RotateCcw, Save, Zap } from "lucide-react";
+import { CheckCircle2, CopyPlus, Play, RotateCcw, Save, X, Zap } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type DragEvent } from "react";
 
@@ -83,7 +83,7 @@ function WorkflowCanvasInner() {
   const [saving, setSaving] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [pendingApproval, setPendingApproval] = useState<PendingApprovalState | null>(null);
-  const [livePrompt, setLivePrompt] = useState("Merhaba, bu akışı kısaca test et.");
+  const [livePrompt, setLivePrompt] = useState("Hello, please run a quick test of this workflow.");
   const [liveOutput, setLiveOutput] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
 
@@ -299,6 +299,12 @@ function WorkflowCanvasInner() {
     addNode(rawType, position);
   }
 
+  function handleResetRun() {
+    resetRunOverlay();
+    setLiveOutput(null);
+    setToast(null);
+  }
+
   async function handleLiveRun() {
     const exported = exportDefinition();
     if (!exported.ok) {
@@ -311,7 +317,7 @@ function WorkflowCanvasInner() {
 
     // If signed in and working on a saved Supabase workflow, persist run & steps to DB!
     if (getStoredToken() && UUID_REGEX.test(activeWorkflowId)) {
-      setToast({ kind: "ok", text: "Executing saved workflow via DeepSeek & recording to Supabase..." });
+      setToast({ kind: "ok", text: "Executing saved workflow & recording run..." });
       try {
         const run = await executeWorkflowOnBackend(activeWorkflowId, { prompt: livePrompt });
         for (const step of run.steps ?? []) {
@@ -346,7 +352,7 @@ function WorkflowCanvasInner() {
       }
     }
 
-    setToast({ kind: "ok", text: "Running live LangGraph workflow via DeepSeek..." });
+    setToast({ kind: "ok", text: "Running live LangGraph workflow..." });
 
     let latestTokens = 0;
     let latestCost = 0;
@@ -468,8 +474,9 @@ function WorkflowCanvasInner() {
 
           <button
             type="button"
-            onClick={resetRunOverlay}
+            onClick={handleResetRun}
             title="Reset live status"
+            aria-label="Reset live status"
             className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
           >
             <RotateCcw className="h-3.5 w-3.5" />
@@ -529,27 +536,45 @@ function WorkflowCanvasInner() {
             className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
           >
             <Zap className="h-3.5 w-3.5" />
-            {isRunning ? "Running..." : "Run Live (DeepSeek)"}
+            {isRunning ? "Running..." : "Run Live"}
           </button>
         </div>
       </div>
 
       {toast && (
         <div
-          className={`border-b px-4 py-1.5 text-xs ${
+          className={`flex items-center justify-between gap-2 border-b px-4 py-1.5 text-xs ${
             toast.kind === "ok"
               ? "border-emerald-500/30 bg-emerald-950/50 text-emerald-300"
               : "border-rose-500/30 bg-rose-950/50 text-rose-300"
           }`}
         >
-          {toast.text}
+          <span>{toast.text}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            aria-label="Dismiss notification"
+            className="shrink-0 rounded p-0.5 text-current opacity-75 hover:opacity-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
       {liveOutput && (
         <div className="max-h-36 overflow-y-auto border-b border-slate-800 bg-slate-900/90 px-4 py-2 text-xs text-slate-200">
-          <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-emerald-400">
-            Live Output (DeepSeek)
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-400">
+              Live Output
+            </div>
+            <button
+              type="button"
+              onClick={() => setLiveOutput(null)}
+              aria-label="Close live output"
+              className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
           <div className="whitespace-pre-wrap leading-relaxed">{liveOutput}</div>
         </div>

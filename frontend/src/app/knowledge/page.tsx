@@ -16,89 +16,22 @@ import {
 import Link from "next/link";
 import { type DragEvent, type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
+import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import {
   getStoredToken,
   type KnowledgeCollectionRecord,
   type RagSearchHitRecord,
   searchKnowledgeBase,
 } from "@/lib/api";
+import {
+  COLLECTION_COLORS,
+  type CollectionColor,
+  getCollectionColorMeta,
+} from "@/lib/uiConstants";
 import { useKnowledgeStore } from "@/stores/knowledgeStore";
 
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
 const ACCEPTED_EXTENSIONS = [".pdf", ".txt", ".md"];
-
-type CollectionColor = "sky" | "emerald" | "amber" | "violet" | "rose" | "slate";
-
-const COLLECTION_COLORS: {
-  id: CollectionColor;
-  label: string;
-  dot: string;
-  swatch: string;
-  badge: string;
-  activePill: string;
-}[] = [
-  {
-    id: "sky",
-    label: "Sky",
-    dot: "bg-sky-400",
-    swatch: "bg-sky-500",
-    badge: "border-sky-500/30 bg-sky-500/15 text-sky-300",
-    activePill: "border-sky-500 bg-sky-500/20 text-sky-200",
-  },
-  {
-    id: "emerald",
-    label: "Emerald",
-    dot: "bg-emerald-400",
-    swatch: "bg-emerald-500",
-    badge: "border-emerald-500/30 bg-emerald-500/15 text-emerald-300",
-    activePill: "border-emerald-500 bg-emerald-500/20 text-emerald-200",
-  },
-  {
-    id: "amber",
-    label: "Amber",
-    dot: "bg-amber-400",
-    swatch: "bg-amber-500",
-    badge: "border-amber-500/30 bg-amber-500/15 text-amber-300",
-    activePill: "border-amber-500 bg-amber-500/20 text-amber-200",
-  },
-  {
-    id: "violet",
-    label: "Violet",
-    dot: "bg-violet-400",
-    swatch: "bg-violet-500",
-    badge: "border-violet-500/30 bg-violet-500/15 text-violet-300",
-    activePill: "border-violet-500 bg-violet-500/20 text-violet-200",
-  },
-  {
-    id: "rose",
-    label: "Rose",
-    dot: "bg-rose-400",
-    swatch: "bg-rose-500",
-    badge: "border-rose-500/30 bg-rose-500/15 text-rose-300",
-    activePill: "border-rose-500 bg-rose-500/20 text-rose-200",
-  },
-  {
-    id: "slate",
-    label: "Slate",
-    dot: "bg-slate-400",
-    swatch: "bg-slate-500",
-    badge: "border-slate-600/40 bg-slate-700/30 text-slate-300",
-    activePill: "border-slate-500 bg-slate-700/50 text-slate-100",
-  },
-];
-
-const DEFAULT_COLOR_META = {
-  id: "sky" as CollectionColor,
-  label: "Sky",
-  dot: "bg-sky-400",
-  swatch: "bg-sky-500",
-  badge: "border-sky-500/30 bg-sky-500/15 text-sky-300",
-  activePill: "border-sky-500 bg-sky-500/20 text-sky-200",
-};
-
-function getColorMeta(color: string | null | undefined) {
-  return COLLECTION_COLORS.find((c) => c.id === color) ?? DEFAULT_COLOR_META;
-}
 
 function getStatusBadgeClass(status: string): string {
   if (status === "indexed") {
@@ -141,6 +74,16 @@ export default function KnowledgeBasePage() {
   const [authChecked, setAuthChecked] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [filter, setFilter] = useState<FilterMode>({ type: "all" });
+  const [allDocsCount, setAllDocsCount] = useState<number | null>(null);
+
+  // Confirm modal state
+  const [pendingDelete, setPendingDelete] = useState<
+    | { kind: "collection"; col: KnowledgeCollectionRecord }
+    | { kind: "document"; id: string; filename: string }
+    | null
+  >(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleteModalError, setDeleteModalError] = useState<string | null>(null);
 
   // Collection form state (create / edit)
   const [formOpen, setFormOpen] = useState(false);
@@ -204,6 +147,12 @@ export default function KnowledgeBasePage() {
     }
   }, [filter]);
 
+  useEffect(() => {
+    if (filter.type === "all" && !loadingDocuments) {
+      setAllDocsCount(documents.length);
+    }
+  }, [filter.type, loadingDocuments, documents.length]);
+
   function openCreateForm() {
     setEditingCollection(null);
     setColName("");
@@ -257,24 +206,45 @@ export default function KnowledgeBasePage() {
     }
   }
 
-  async function handleDeleteCollection(col: KnowledgeCollectionRecord) {
-    if (
-      !window.confirm(
-        `Delete collection "${col.name}"? Documents inside will become uncategorized.`,
-      )
-    ) {
-      return;
-    }
+  function handleDeleteCollection(col: KnowledgeCollectionRecord) {
+    setDeleteModalError(null);
+    setPendingDelete({ kind: "collection", col });
+  }
+
+  async function handleConfirmDelete() {
+    if (!pendingDelete) return;
+    setConfirmingDelete(true);
+    setDeleteModalError(null);
     try {
-      await deleteCollection(col.id);
-      setSearchCollectionIds((prev) => prev.filter((id) => id !== col.id));
-      if (filter.type === "collection" && filter.id === col.id) {
-        setFilter({ type: "all" });
+      if (pendingDelete.kind === "collection") {
+        const col = pendingDelete.col;
+        await deleteCollection(col.id);
+        setSearchCollectionIds((prev) => prev.filter((id) => id !== col.id));
+        if (filter.type === "collection" && filter.id === col.id) {
+          setFilter({ type: "all" });
+        } else {
+          await loadDocumentsForFilter(filter);
+        }
       } else {
-        await loadDocumentsForFilter(filter);
+        setDeletingDocId(pendingDelete.id);
+        setUploadError(null);
+        await deleteDocument(pendingDelete.id);
+        if (filter.type !== "all") {
+          setAllDocsCount((prev) => (prev !== null ? Math.max(0, prev - 1) : prev));
+        }
       }
+      setPendingDelete(null);
     } catch (err) {
-      setCollectionError(err instanceof Error ? err.message : "Failed to delete collection.");
+      setDeleteModalError(
+        err instanceof Error
+          ? err.message
+          : pendingDelete.kind === "collection"
+            ? "Failed to delete collection."
+            : "Failed to delete document.",
+      );
+    } finally {
+      setConfirmingDelete(false);
+      setDeletingDocId(null);
     }
   }
 
@@ -300,6 +270,9 @@ export default function KnowledgeBasePage() {
         collection_id: uploadTargetCollectionId || null,
       });
       setUploadSuccess(`Uploaded "${created.filename}" (${created.chunk_count} chunks, ${created.status}).`);
+      if (filter.type !== "all") {
+        setAllDocsCount((prev) => (prev !== null ? prev + 1 : prev));
+      }
       await loadDocumentsForFilter(filter);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Upload failed.");
@@ -333,17 +306,9 @@ export default function KnowledgeBasePage() {
     }
   }
 
-  async function handleDeleteDocument(docId: string, filename: string) {
-    if (!window.confirm(`Delete document "${filename}"?`)) return;
-    setDeletingDocId(docId);
-    setUploadError(null);
-    try {
-      await deleteDocument(docId);
-    } catch (err) {
-      setUploadError(err instanceof Error ? err.message : "Failed to delete document.");
-    } finally {
-      setDeletingDocId(null);
-    }
+  function handleDeleteDocument(docId: string, filename: string) {
+    setDeleteModalError(null);
+    setPendingDelete({ kind: "document", id: docId, filename });
   }
 
   function toggleSearchCollection(colId: string) {
@@ -380,7 +345,7 @@ export default function KnowledgeBasePage() {
 
   if (!authChecked) {
     return (
-      <div className="mx-auto flex max-w-7xl items-center justify-center px-6 py-20 text-xs text-slate-400">
+      <div className="mx-auto flex w-full max-w-7xl items-center justify-center px-6 py-20 text-xs text-slate-400">
         <Loader2 className="mr-2 h-4 w-4 animate-spin text-sky-400" />
         Loading Knowledge Base...
       </div>
@@ -389,7 +354,7 @@ export default function KnowledgeBasePage() {
 
   if (!isAuthenticated) {
     return (
-      <div className="mx-auto max-w-7xl px-6 py-16">
+      <div className="mx-auto w-full max-w-7xl px-6 py-16">
         <div className="mx-auto max-w-md rounded-2xl border border-slate-800 bg-slate-900/70 p-8 text-center">
           <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl border border-sky-500/30 bg-sky-500/10">
             <Database className="h-6 w-6 text-sky-400" />
@@ -412,7 +377,7 @@ export default function KnowledgeBasePage() {
   }
 
   return (
-    <div className="mx-auto max-w-7xl px-6 py-6">
+    <div className="mx-auto w-full max-w-7xl px-6 py-6">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-sky-500/30 bg-sky-500/10">
@@ -448,7 +413,7 @@ export default function KnowledgeBasePage() {
                 className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-sky-500"
               >
                 <FolderPlus className="h-3.5 w-3.5" />
-                + New Collection
+                New Collection
               </button>
             </div>
 
@@ -563,7 +528,7 @@ export default function KnowledgeBasePage() {
               >
                 <span>All Documents</span>
                 <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[10px] text-slate-300">
-                  {filter.type === "all" ? documents.length : totalDocsCount}
+                  {allDocsCount ?? totalDocsCount}
                 </span>
               </button>
 
@@ -597,7 +562,7 @@ export default function KnowledgeBasePage() {
                 </p>
               ) : (
                 collections.map((col) => {
-                  const colorMeta = getColorMeta(col.color);
+                  const colorMeta = getCollectionColorMeta(col.color);
                   const isActive = filter.type === "collection" && filter.id === col.id;
                   return (
                     <div
@@ -623,15 +588,17 @@ export default function KnowledgeBasePage() {
                           type="button"
                           onClick={() => openEditForm(col)}
                           title="Edit collection"
-                          className="rounded p-1 text-slate-400 opacity-0 transition hover:bg-slate-700 hover:text-sky-300 group-hover:opacity-100"
+                          aria-label={`Edit ${col.name}`}
+                          className="rounded p-1 text-slate-400 opacity-0 transition hover:bg-slate-700 hover:text-sky-300 focus:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
                         >
                           <Pencil className="h-3 w-3" />
                         </button>
                         <button
                           type="button"
-                          onClick={() => void handleDeleteCollection(col)}
+                          onClick={() => handleDeleteCollection(col)}
                           title="Delete collection"
-                          className="rounded p-1 text-slate-400 opacity-0 transition hover:bg-rose-950/70 hover:text-rose-300 group-hover:opacity-100"
+                          aria-label={`Delete ${col.name}`}
+                          className="rounded p-1 text-slate-400 opacity-0 transition hover:bg-rose-950/70 hover:text-rose-300 focus:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -648,7 +615,7 @@ export default function KnowledgeBasePage() {
         </aside>
 
         {/* Main Column — Upload, Documents & Live RAG Search Tester */}
-        <main className="space-y-6 lg:col-span-9">
+        <div className="space-y-6 lg:col-span-9">
           {/* Upload Zone */}
           <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -814,7 +781,7 @@ export default function KnowledgeBasePage() {
                           <button
                             type="button"
                             disabled={deletingDocId === doc.id}
-                            onClick={() => void handleDeleteDocument(doc.id, doc.filename)}
+                            onClick={() => handleDeleteDocument(doc.id, doc.filename)}
                             title="Delete document"
                             className="inline-flex items-center gap-1 rounded border border-rose-500/30 bg-rose-950/30 px-2 py-1 text-[11px] text-rose-300 transition hover:bg-rose-900/50 disabled:opacity-50"
                           >
@@ -876,7 +843,7 @@ export default function KnowledgeBasePage() {
                   <span className="mr-1 text-slate-400">Filter collections:</span>
                   {collections.map((col) => {
                     const active = searchCollectionIds.includes(col.id);
-                    const colorMeta = getColorMeta(col.color);
+                    const colorMeta = getCollectionColorMeta(col.color);
                     return (
                       <button
                         key={col.id}
@@ -917,7 +884,7 @@ export default function KnowledgeBasePage() {
                 ) : (
                   searchResults.map((hit, idx) => {
                     const col = collections.find((c) => c.id === hit.collection_id);
-                    const colorMeta = getColorMeta(col?.color);
+                    const colorMeta = getCollectionColorMeta(col?.color);
                     return (
                       <div
                         key={`${hit.document_id}-${hit.chunk_index}-${idx}`}
@@ -957,8 +924,47 @@ export default function KnowledgeBasePage() {
               </div>
             )}
           </section>
-        </main>
+        </div>
       </div>
+
+      <ConfirmModal
+        open={pendingDelete !== null}
+        title={
+          pendingDelete?.kind === "collection"
+            ? "Delete Collection"
+            : "Delete Document"
+        }
+        description={
+          pendingDelete?.kind === "collection" ? (
+            <>
+              Delete collection{" "}
+              <span className="font-semibold text-slate-200">
+                &ldquo;{pendingDelete.col.name}&rdquo;
+              </span>
+              ? Documents inside will become uncategorized.
+            </>
+          ) : pendingDelete ? (
+            <>
+              Delete document{" "}
+              <span className="font-semibold text-slate-200">
+                &ldquo;{pendingDelete.filename}&rdquo;
+              </span>
+              ? This action cannot be undone.
+            </>
+          ) : null
+        }
+        confirmLabel={confirmingDelete ? "Deleting..." : "Delete"}
+        variant="danger"
+        busy={confirmingDelete}
+        error={deleteModalError}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={() => {
+          if (!confirmingDelete) {
+            setPendingDelete(null);
+            setDeleteModalError(null);
+          }
+        }}
+      />
     </div>
   );
 }

@@ -34,6 +34,7 @@ interface NodePoolStoreState {
     },
   ) => Promise<NodePoolRecord>;
   deleteItem: (poolNodeId: string) => Promise<void>;
+  reset: () => void;
 }
 
 export const useNodePoolStore = create<NodePoolStoreState>((set) => ({
@@ -95,4 +96,6 @@ export const useNodePoolStore = create<NodePoolStoreState>((set) => ({
       throw err;
     }
   },
+
+  reset: () => set({ items: [], loading: false, error: null }),
 }));

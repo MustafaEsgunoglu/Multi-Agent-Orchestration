@@ -42,6 +42,7 @@ interface KnowledgeStoreState {
   ) => Promise<KnowledgeDocumentRecord>;
   moveDocument: (id: string, collectionId: string | null) => Promise<KnowledgeDocumentRecord>;
   deleteDocument: (id: string) => Promise<void>;
+  reset: () => void;
 }
 
 export const useKnowledgeStore = create<KnowledgeStoreState>((set, get) => ({
@@ -170,4 +171,13 @@ export const useKnowledgeStore = create<KnowledgeStoreState>((set, get) => ({
       throw err;
     }
   },
+
+  reset: () =>
+    set({
+      collections: [],
+      documents: [],
+      loadingCollections: false,
+      loadingDocuments: false,
+      error: null,
+    }),
 }));

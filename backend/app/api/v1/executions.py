@@ -22,8 +22,10 @@ from app.core.tenant import TenantContext, get_current_tenant_context
 from app.db.models import ApiKey, ExecutionRun, RunStep, Workflow
 from app.db.rls import get_tenant_db
 from app.engine.compiler import compile_workflow
-from app.engine.nodes import ExecutionRuntime
+from app.engine.nodes import ExecutionRuntime, RagRetriever
 from app.engine.pool_resolver import resolve_workflow_pool_nodes
+from app.rag.catalog import resolve_embedding_config
+from app.rag.retriever import RetrievedChunk, hybrid_retrieve_chunks
 from app.schemas.execution import (
     ExecuteWorkflowRequest,
     ExecutionRunResponse,
@@ -58,6 +60,31 @@ def _make_api_key_resolver(db: AsyncSession, ctx: TenantContext):
         return decrypt_secret(record.encrypted_key, aad=str(ctx.tenant_id))
 
     return resolve
+
+
+def _make_rag_retriever(db: AsyncSession, ctx: TenantContext) -> RagRetriever:
+    async def retrieve(
+        query: str,
+        top_k: int,
+        collection_ids: list[UUID],
+    ) -> list[RetrievedChunk]:
+        emb_cfg = await resolve_embedding_config(db, ctx)
+        embedding_model, api_key, embedding_dimensions = (
+            emb_cfg if emb_cfg is not None else (None, None, None)
+        )
+        return await hybrid_retrieve_chunks(
+            db,
+            tenant_id=ctx.tenant_id,
+            workspace_id=ctx.workspace_id,
+            query=query,
+            top_k=top_k,
+            collection_ids=collection_ids or None,
+            api_key=api_key,
+            embedding_model=embedding_model,
+            embedding_dimensions=embedding_dimensions,
+        )
+
+    return retrieve
 
 
 async def _load_workflow(
@@ -109,6 +136,7 @@ async def execute_workflow(
         tenant_id=ctx.tenant_id,
         workspace_id=ctx.workspace_id,
         api_key_resolver=_make_api_key_resolver(db, ctx),
+        rag_retriever=_make_rag_retriever(db, ctx),
     )
     resolved_def = await resolve_workflow_pool_nodes(db, ctx, workflow.definition)
     compiled = compile_workflow(
@@ -185,6 +213,7 @@ async def stream_workflow_execution(
         tenant_id=ctx.tenant_id,
         workspace_id=ctx.workspace_id,
         api_key_resolver=_make_api_key_resolver(db, ctx),
+        rag_retriever=_make_rag_retriever(db, ctx),
     )
     resolved_def = await resolve_workflow_pool_nodes(db, ctx, workflow.definition)
     compiled = compile_workflow(
@@ -237,6 +266,7 @@ async def resume_human_approval_run(
         tenant_id=ctx.tenant_id,
         workspace_id=ctx.workspace_id,
         api_key_resolver=_make_api_key_resolver(db, ctx),
+        rag_retriever=_make_rag_retriever(db, ctx),
     )
     resolved_def = await resolve_workflow_pool_nodes(db, ctx, workflow.definition)
     compiled = compile_workflow(

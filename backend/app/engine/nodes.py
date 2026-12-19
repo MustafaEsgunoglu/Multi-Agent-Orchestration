@@ -12,6 +12,7 @@ from langgraph.types import interrupt
 
 from app.engine.llm import LiteLLMClient, LLMClient
 from app.engine.state import CostLimitExceededError, WorkflowState
+from app.rag.retriever import RetrievedChunk
 from app.schemas.workflow import (
     AgentNode,
     EndNode,
@@ -24,6 +25,7 @@ from app.schemas.workflow import (
 
 ApiKeyResolver = Callable[[UUID | None], Awaitable[str | None]]
 ToolExecutor = Callable[[ToolNode, WorkflowState], Awaitable[dict[str, Any]]]
+RagRetriever = Callable[[str, int, list[UUID]], Awaitable[list[RetrievedChunk]]]
 
 
 async def _noop_api_key_resolver(_api_key_id: UUID | None) -> str | None:
@@ -39,7 +41,15 @@ class ExecutionRuntime:
     llm_client: LLMClient = field(default_factory=LiteLLMClient)
     api_key_resolver: ApiKeyResolver = _noop_api_key_resolver
     tool_executor: ToolExecutor | None = None
+    rag_retriever: RagRetriever | None = None
     max_cost_usd: float | None = None
+
+
+def _format_rag_context(hits: list[RetrievedChunk]) -> str:
+    return "\n\n---\n\n".join(
+        f"[Source: {hit.filename} (chunk {hit.chunk_index})]\n{hit.content}"
+        for hit in hits
+    )
 
 
 def _check_cost_guardrail(state: WorkflowState, runtime: ExecutionRuntime) -> None:
@@ -151,8 +161,29 @@ def build_agent_node(
         started = time.perf_counter()
 
         api_key = await runtime.api_key_resolver(node.data.api_key_id)
+        rag_chunks_retrieved = 0
+        system_prompt = node.data.system_prompt
+        if node.data.rag_enabled and runtime.rag_retriever is not None:
+            query = (state.get("last_output") or "").strip() or _extract_initial_prompt(
+                state.get("input", {})
+            )
+            if query:
+                hits = await runtime.rag_retriever(
+                    query,
+                    node.data.rag_top_k,
+                    list(node.data.rag_collection_ids),
+                )
+                rag_chunks_retrieved = len(hits)
+                if hits:
+                    system_prompt = (
+                        f"{system_prompt}\n\n"
+                        "## Authorized Knowledge Base Context\n"
+                        "Use the sources below to ground your answer and cite the source filenames when relevant.\n\n"
+                        f"{_format_rag_context(hits)}"
+                    )
+
         messages: list[dict[str, str]] = [
-            {"role": "system", "content": node.data.system_prompt}
+            {"role": "system", "content": system_prompt}
         ]
         for msg in state.get("messages", []):
             if msg.get("role") in ("user", "assistant") and msg.get("content"):
@@ -190,6 +221,7 @@ def build_agent_node(
                     "completion_tokens": result.completion_tokens,
                     "estimated_cost_usd": result.estimated_cost_usd,
                     "latency_ms": latency_ms,
+                    "rag_chunks_retrieved": rag_chunks_retrieved,
                 }
             ],
         }
@@ -368,8 +400,46 @@ def build_tool_node(
 ) -> Callable[[WorkflowState], Awaitable[dict[str, Any]]]:
     async def execute(state: WorkflowState) -> dict[str, Any]:
         started = time.perf_counter()
+        rag_chunks_retrieved = 0
         if runtime.tool_executor is not None:
             tool_result = await runtime.tool_executor(node, state)
+        elif node.data.tool_kind == "rag" and runtime.rag_retriever is not None:
+            query = str(
+                node.data.static_params.get("query")
+                or state.get("last_output", "")
+                or _extract_initial_prompt(state.get("input", {}))
+            ).strip()
+            hits = (
+                await runtime.rag_retriever(
+                    query,
+                    node.data.rag_top_k,
+                    list(node.data.rag_collection_ids),
+                )
+                if query
+                else []
+            )
+            rag_chunks_retrieved = len(hits)
+            formatted = (
+                _format_rag_context(hits)
+                if hits
+                else "No matching documents found in authorized collections."
+            )
+            tool_result = {
+                "tool_kind": "rag",
+                "chunk_count": len(hits),
+                "chunks": [
+                    {
+                        "document_id": str(h.document_id),
+                        "collection_id": str(h.collection_id) if h.collection_id else None,
+                        "filename": h.filename,
+                        "chunk_index": h.chunk_index,
+                        "content": h.content,
+                        "score": h.score,
+                    }
+                    for h in hits
+                ],
+                "output": formatted,
+            }
         else:
             tool_result = {
                 "tool_kind": node.data.tool_kind,
@@ -390,6 +460,7 @@ def build_tool_node(
                     "completion_tokens": 0,
                     "estimated_cost_usd": 0.0,
                     "latency_ms": latency_ms,
+                    "rag_chunks_retrieved": rag_chunks_retrieved,
                 }
             ],
         }

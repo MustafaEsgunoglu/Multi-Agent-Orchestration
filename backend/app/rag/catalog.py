@@ -112,6 +112,12 @@ def build_pool_node_summary(node: NodePool) -> str:
             f"rag_top_k={cfg.get('rag_top_k', 5)}"
         )
 
+    rag_collection_ids = cfg.get("rag_collection_ids") or []
+    if rag_collection_ids:
+        lines.append(
+            f"Authorized RAG Collections: {len(rag_collection_ids)} scoped collection(s)"
+        )
+
     tool_ids = cfg.get("tool_ids") or []
     if tool_ids:
         lines.append(f"Tool IDs: {', '.join(str(t) for t in tool_ids)}")

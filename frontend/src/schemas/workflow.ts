@@ -61,6 +61,7 @@ export const AgentNodeDataSchema = BaseNodeDataSchema.merge(LLMConfigSchema).ext
   tool_ids: z.array(z.string()).default([]),
   mcp_server_ids: z.array(z.string().uuid()).default([]),
   rag_enabled: z.boolean().default(false),
+  rag_collection_ids: z.array(z.string().uuid()).default([]),
   rag_top_k: z.number().int().min(1).max(20).default(5),
   structured_output_schema: z.record(z.unknown()).nullable().optional(),
 });
@@ -71,6 +72,8 @@ export const ToolNodeDataSchema = BaseNodeDataSchema.extend({
   openapi_spec_url: z.string().nullable().optional(),
   operation_name: z.string().max(120).nullable().optional(),
   static_params: z.record(z.unknown()).default({}),
+  rag_collection_ids: z.array(z.string().uuid()).default([]),
+  rag_top_k: z.number().int().min(1).max(20).default(5),
 });
 
 export const RouterRouteSchema = z.object({

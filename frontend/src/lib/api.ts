@@ -111,6 +111,39 @@ export interface CopilotGenerateResponse {
   estimated_cost_usd: number;
 }
 
+export interface KnowledgeCollectionRecord {
+  id: string;
+  tenant_id: string;
+  workspace_id: string;
+  name: string;
+  description: string | null;
+  color: string;
+  document_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface KnowledgeDocumentRecord {
+  id: string;
+  tenant_id: string;
+  workspace_id: string;
+  collection_id: string | null;
+  filename: string;
+  content_type: string;
+  status: string;
+  chunk_count: number;
+  created_at: string;
+}
+
+export interface RagSearchHitRecord {
+  document_id: string;
+  collection_id: string | null;
+  filename: string;
+  chunk_index: number;
+  content: string;
+  score: number;
+}
+
 export interface ExecutionRunRecord {
   id: string;
   workflow_id: string;
@@ -388,6 +421,152 @@ export async function listExecutionRuns(): Promise<ExecutionRunRecord[]> {
     cache: "no-store",
   });
   if (!res.ok) throw new Error(await parseError(res, "Failed to fetch execution runs"));
+  return res.json();
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+export async function listKnowledgeCollections(): Promise<KnowledgeCollectionRecord[]> {
+  const res = await fetch(`${API_BASE}/rag/collections`, {
+    headers: getAuthHeaders(),
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to load knowledge collections"));
+  return res.json();
+}
+
+export async function createKnowledgeCollection(input: {
+  name: string;
+  description?: string | null;
+  color?: string;
+}): Promise<KnowledgeCollectionRecord> {
+  const res = await fetch(`${API_BASE}/rag/collections`, {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to create knowledge collection"));
+  return res.json();
+}
+
+export async function updateKnowledgeCollection(
+  id: string,
+  input: { name?: string; description?: string | null; color?: string },
+): Promise<KnowledgeCollectionRecord> {
+  const res = await fetch(`${API_BASE}/rag/collections/${id}`, {
+    method: "PATCH",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to update knowledge collection"));
+  return res.json();
+}
+
+export async function deleteKnowledgeCollection(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/rag/collections/${id}`, {
+    method: "DELETE",
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to delete knowledge collection"));
+}
+
+export async function listKnowledgeDocuments(params?: {
+  collection_id?: string | null;
+  uncategorized?: boolean;
+}): Promise<KnowledgeDocumentRecord[]> {
+  const search = new URLSearchParams();
+  if (params?.uncategorized) {
+    search.set("uncategorized", "true");
+  } else if (params?.collection_id) {
+    search.set("collection_id", params.collection_id);
+  }
+  const qs = search.toString();
+  const res = await fetch(`${API_BASE}/rag/documents${qs ? `?${qs}` : ""}`, {
+    headers: getAuthHeaders(),
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to load knowledge documents"));
+  return res.json();
+}
+
+export async function uploadKnowledgeDocument(input: {
+  file?: File;
+  filename?: string;
+  content_type?: string;
+  content_text?: string;
+  collection_id?: string | null;
+  api_key_id?: string | null;
+  embedding_model?: string;
+}): Promise<KnowledgeDocumentRecord> {
+  const body: Record<string, unknown> = {
+    collection_id: input.collection_id ?? null,
+  };
+  if (input.api_key_id !== undefined) body.api_key_id = input.api_key_id;
+  if (input.embedding_model !== undefined) body.embedding_model = input.embedding_model;
+
+  if (input.file) {
+    const buffer = await input.file.arrayBuffer();
+    body.content_base64 = arrayBufferToBase64(buffer);
+    body.filename = input.file.name;
+    body.content_type =
+      input.file.type || (input.file.name.endsWith(".pdf") ? "application/pdf" : "text/plain");
+  } else {
+    body.filename = input.filename;
+    body.content_type = input.content_type ?? "text/plain";
+    body.content_text = input.content_text;
+  }
+
+  const res = await fetch(`${API_BASE}/rag/documents`, {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to upload knowledge document"));
+  return res.json();
+}
+
+export async function updateKnowledgeDocument(
+  id: string,
+  input: { collection_id: string | null },
+): Promise<KnowledgeDocumentRecord> {
+  const res = await fetch(`${API_BASE}/rag/documents/${id}`, {
+    method: "PATCH",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to update knowledge document"));
+  return res.json();
+}
+
+export async function deleteKnowledgeDocument(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/rag/documents/${id}`, {
+    method: "DELETE",
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to delete knowledge document"));
+}
+
+export async function searchKnowledgeBase(input: {
+  query: string;
+  top_k?: number;
+  collection_ids?: string[];
+  api_key_id?: string | null;
+  embedding_model?: string;
+}): Promise<RagSearchHitRecord[]> {
+  const res = await fetch(`${API_BASE}/rag/search`, {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Knowledge base search failed"));
   return res.json();
 }
 

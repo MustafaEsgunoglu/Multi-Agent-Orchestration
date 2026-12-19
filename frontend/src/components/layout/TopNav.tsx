@@ -316,6 +316,12 @@ export function TopNav() {
           Visual Studio
         </Link>
         <Link
+          href="/knowledge"
+          className={pathname.startsWith("/knowledge") ? "text-sky-400" : "hover:text-sky-400"}
+        >
+          Knowledge Base
+        </Link>
+        <Link
           href="/runs"
           className={pathname === "/runs" ? "text-sky-400" : "hover:text-sky-400"}
         >

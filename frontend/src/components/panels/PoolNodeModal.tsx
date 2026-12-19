@@ -1,11 +1,13 @@
 "use client";
 
 import { AlertTriangle, Trash2, X } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 
 import { NODE_META } from "@/components/canvas/nodeMeta";
 import { PROVIDER_MODELS } from "@/components/panels/NodeInspector";
-import { type NodePoolRecord } from "@/lib/api";
+import { getStoredToken, type NodePoolRecord } from "@/lib/api";
+import { useKnowledgeStore } from "@/stores/knowledgeStore";
 import { useNodePoolStore } from "@/stores/nodePoolStore";
 import { useWorkflowStore } from "@/stores/workflowStore";
 
@@ -32,6 +34,8 @@ export function PoolNodeModal({ mode, poolNode, onClose }: PoolNodeModalProps) {
   const deleteItem = useNodePoolStore((s) => s.deleteItem);
   const syncLinkedNodesFromPool = useWorkflowStore((s) => s.syncLinkedNodesFromPool);
   const unlinkAllNodesForPool = useWorkflowStore((s) => s.unlinkAllNodesForPool);
+  const collections = useKnowledgeStore((s) => s.collections);
+  const fetchCollections = useKnowledgeStore((s) => s.fetchCollections);
 
   const [name, setName] = useState(poolNode.name);
   const [description, setDescription] = useState(poolNode.description ?? "");
@@ -59,6 +63,11 @@ export function PoolNodeModal({ mode, poolNode, onClose }: PoolNodeModalProps) {
   const [ragEnabled, setRagEnabled] = useState(Boolean(poolNode.config.rag_enabled));
   const [ragTopK, setRagTopK] = useState(
     typeof poolNode.config.rag_top_k === "number" ? poolNode.config.rag_top_k : 5,
+  );
+  const [ragCollectionIds, setRagCollectionIds] = useState<string[]>(
+    Array.isArray(poolNode.config.rag_collection_ids)
+      ? poolNode.config.rag_collection_ids.filter((x): x is string => typeof x === "string")
+      : [],
   );
   const [toolKind, setToolKind] = useState(
     typeof poolNode.config.tool_kind === "string" && poolNode.config.tool_kind
@@ -106,6 +115,11 @@ export function PoolNodeModal({ mode, poolNode, onClose }: PoolNodeModalProps) {
     setRagTopK(
       typeof poolNode.config.rag_top_k === "number" ? poolNode.config.rag_top_k : 5,
     );
+    setRagCollectionIds(
+      Array.isArray(poolNode.config.rag_collection_ids)
+        ? poolNode.config.rag_collection_ids.filter((x): x is string => typeof x === "string")
+        : [],
+    );
     setToolKind(
       typeof poolNode.config.tool_kind === "string" && poolNode.config.tool_kind
         ? poolNode.config.tool_kind
@@ -123,6 +137,12 @@ export function PoolNodeModal({ mode, poolNode, onClose }: PoolNodeModalProps) {
     );
     setError(null);
   }, [poolNode, mode]);
+
+  useEffect(() => {
+    if (mode === "edit" && getStoredToken()) {
+      void fetchCollections();
+    }
+  }, [mode, fetchCollections]);
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
@@ -178,10 +198,15 @@ export function PoolNodeModal({ mode, poolNode, onClose }: PoolNodeModalProps) {
     if (poolNode.node_type === "agent") {
       nextConfig.rag_enabled = ragEnabled;
       nextConfig.rag_top_k = Math.max(1, Math.min(20, Math.round(ragTopK || 5)));
+      nextConfig.rag_collection_ids = ragCollectionIds;
     }
     if (poolNode.node_type === "tool") {
       nextConfig.tool_kind = toolKind;
       nextConfig.operation_name = operationName.trim() ? operationName.trim() : null;
+      if (toolKind === "rag") {
+        nextConfig.rag_top_k = Math.max(1, Math.min(20, Math.round(ragTopK || 5)));
+        nextConfig.rag_collection_ids = ragCollectionIds;
+      }
     }
     if (poolNode.node_type === "human_approval") {
       nextConfig.prompt_message =
@@ -219,6 +244,83 @@ export function PoolNodeModal({ mode, poolNode, onClose }: PoolNodeModalProps) {
     } finally {
       setSubmitting(false);
     }
+  }
+
+  function toggleCollectionId(collectionId: string) {
+    setRagCollectionIds((prev) =>
+      prev.includes(collectionId)
+        ? prev.filter((id) => id !== collectionId)
+        : [...prev, collectionId],
+    );
+  }
+
+  function renderAuthorizedCollections() {
+    return (
+      <div className="mt-3 space-y-2 border-t border-slate-800/80 pt-2.5">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] font-medium text-slate-300">Authorized Collections</span>
+          <Link
+            href="/knowledge"
+            className="text-[10px] font-medium text-sky-400 hover:text-sky-300"
+          >
+            Manage Knowledge Base →
+          </Link>
+        </div>
+
+        {collections.length === 0 ? (
+          <div className="rounded border border-dashed border-slate-700 bg-slate-950/60 px-2.5 py-2 text-[11px] text-slate-400">
+            No collections yet.{" "}
+            <Link href="/knowledge" className="text-sky-400 underline hover:text-sky-300">
+              Create one
+            </Link>{" "}
+            to scope document access.
+          </div>
+        ) : (
+          <div className="max-h-36 space-y-1 overflow-y-auto pr-1">
+            {collections.map((col) => {
+              const checked = ragCollectionIds.includes(col.id);
+              const dotClass =
+                col.color === "emerald"
+                  ? "bg-emerald-400"
+                  : col.color === "amber"
+                    ? "bg-amber-400"
+                    : col.color === "violet"
+                      ? "bg-violet-400"
+                      : col.color === "rose"
+                        ? "bg-rose-400"
+                        : col.color === "slate"
+                          ? "bg-slate-400"
+                          : "bg-sky-400";
+              return (
+                <label
+                  key={col.id}
+                  className="flex cursor-pointer items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950/70 px-2 py-1.5 text-[11px] hover:border-slate-700"
+                >
+                  <span className="flex min-w-0 items-center gap-2 text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleCollectionId(col.id)}
+                      className="h-3.5 w-3.5 shrink-0 accent-sky-500"
+                    />
+                    <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
+                    <span className="truncate">{col.name}</span>
+                  </span>
+                  <span className="shrink-0 rounded-full bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
+                    {col.document_count}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        )}
+
+        <p className="text-[10px] leading-relaxed text-slate-500">
+          None selected = searches all workspace documents; select collections to restrict this
+          agent&apos;s access.
+        </p>
+      </div>
+    );
   }
 
   return (
@@ -428,37 +530,58 @@ export function PoolNodeModal({ mode, poolNode, onClose }: PoolNodeModalProps) {
                         onChange={(e) => setRagTopK(Number(e.target.value))}
                         className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-slate-100 focus:border-sky-500 focus:outline-none"
                       />
+                      {renderAuthorizedCollections()}
                     </div>
                   )}
                 </div>
               )}
 
               {poolNode.node_type === "tool" && (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block font-medium text-slate-300">Tool Kind</label>
-                    <select
-                      value={toolKind}
-                      onChange={(e) => setToolKind(e.target.value)}
-                      className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
-                    >
-                      {TOOL_KINDS.map((kind) => (
-                        <option key={kind} value={kind}>
-                          {kind.toUpperCase()}
-                        </option>
-                      ))}
-                    </select>
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block font-medium text-slate-300">Tool Kind</label>
+                      <select
+                        value={toolKind}
+                        onChange={(e) => setToolKind(e.target.value)}
+                        className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100 focus:border-sky-500 focus:outline-none"
+                      >
+                        {TOOL_KINDS.map((kind) => (
+                          <option key={kind} value={kind}>
+                            {kind.toUpperCase()}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-medium text-slate-300">
+                        Operation Name
+                      </label>
+                      <input
+                        type="text"
+                        value={operationName}
+                        onChange={(e) => setOperationName(e.target.value)}
+                        placeholder="e.g. cosine_search"
+                        className="w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-slate-100 focus:border-sky-500 focus:outline-none"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="mb-1 block font-medium text-slate-300">Operation Name</label>
-                    <input
-                      type="text"
-                      value={operationName}
-                      onChange={(e) => setOperationName(e.target.value)}
-                      placeholder="e.g. cosine_search"
-                      className="w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-slate-100 focus:border-sky-500 focus:outline-none"
-                    />
-                  </div>
+                  {toolKind === "rag" && (
+                    <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-3">
+                      <label className="mb-1 block text-[11px] text-slate-400">
+                        Top-K Chunks (1–20)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={ragTopK}
+                        onChange={(e) => setRagTopK(Number(e.target.value))}
+                        className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-slate-100 focus:border-sky-500 focus:outline-none"
+                      />
+                      {renderAuthorizedCollections()}
+                    </div>
+                  )}
                 </div>
               )}
 

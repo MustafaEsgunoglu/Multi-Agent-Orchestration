@@ -8,11 +8,13 @@ import {
   Trash2,
   Unlink,
 } from "lucide-react";
+import Link from "next/link";
 import { type FormEvent, useEffect, useState } from "react";
 
 import { isPoolNodeType } from "@/components/canvas/nodeMeta";
 import { PoolNodeModal } from "@/components/panels/PoolNodeModal";
 import { getStoredToken } from "@/lib/api";
+import { useKnowledgeStore } from "@/stores/knowledgeStore";
 import { useNodePoolStore } from "@/stores/nodePoolStore";
 import { useWorkflowStore } from "@/stores/workflowStore";
 
@@ -65,6 +67,8 @@ export function NodeInspector() {
   } = useWorkflowStore();
   const poolItems = useNodePoolStore((s) => s.items);
   const createItem = useNodePoolStore((s) => s.createItem);
+  const collections = useKnowledgeStore((s) => s.collections);
+  const fetchCollections = useKnowledgeStore((s) => s.fetchCollections);
 
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [hasToken, setHasToken] = useState(false);
@@ -74,6 +78,12 @@ export function NodeInspector() {
   const [saveTags, setSaveTags] = useState("");
   const [savingToPool, setSavingToPool] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (getStoredToken()) {
+      void fetchCollections();
+    }
+  }, [fetchCollections]);
 
   useEffect(() => {
     setHasToken(Boolean(getStoredToken()));
@@ -103,6 +113,92 @@ export function NodeInspector() {
   const lockedInputClass = isLinked
     ? "cursor-not-allowed border-slate-800 bg-slate-900/50 text-slate-400 opacity-75"
     : "border-slate-700 bg-slate-900 text-slate-100 focus:border-sky-500";
+
+  const selectedCollectionIds = Array.isArray(selected?.data.rag_collection_ids)
+    ? selected.data.rag_collection_ids.filter((id): id is string => typeof id === "string")
+    : [];
+
+  function toggleCollectionId(collectionId: string) {
+    if (!selected || isLinked) return;
+    const nextIds = selectedCollectionIds.includes(collectionId)
+      ? selectedCollectionIds.filter((id) => id !== collectionId)
+      : [...selectedCollectionIds, collectionId];
+    updateNodeData(selected.id, { rag_collection_ids: nextIds });
+  }
+
+  function renderAuthorizedCollectionsSection() {
+    return (
+      <div className="mt-3 space-y-2 border-t border-slate-800/80 pt-2.5">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] font-medium text-slate-300">Authorized Collections</span>
+          <Link
+            href="/knowledge"
+            className="text-[10px] font-medium text-sky-400 hover:text-sky-300"
+          >
+            Manage Knowledge Base →
+          </Link>
+        </div>
+
+        {collections.length === 0 ? (
+          <div className="rounded border border-dashed border-slate-700 bg-slate-950/60 px-2.5 py-2 text-[11px] text-slate-400">
+            No collections yet.{" "}
+            <Link href="/knowledge" className="text-sky-400 underline hover:text-sky-300">
+              Create one
+            </Link>{" "}
+            to scope document access.
+          </div>
+        ) : (
+          <div className="max-h-40 space-y-1 overflow-y-auto pr-1">
+            {collections.map((col) => {
+              const checked = selectedCollectionIds.includes(col.id);
+              const dotClass =
+                col.color === "emerald"
+                  ? "bg-emerald-400"
+                  : col.color === "amber"
+                    ? "bg-amber-400"
+                    : col.color === "violet"
+                      ? "bg-violet-400"
+                      : col.color === "rose"
+                        ? "bg-rose-400"
+                        : col.color === "slate"
+                          ? "bg-slate-400"
+                          : "bg-sky-400";
+              return (
+                <label
+                  key={col.id}
+                  className={`flex items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950/70 px-2 py-1.5 text-[11px] ${
+                    isLinked
+                      ? "cursor-not-allowed opacity-70"
+                      : "cursor-pointer hover:border-slate-700"
+                  }`}
+                >
+                  <span className="flex min-w-0 items-center gap-2 text-slate-200">
+                    <input
+                      type="checkbox"
+                      disabled={isLinked}
+                      checked={checked}
+                      onChange={() => toggleCollectionId(col.id)}
+                      className="h-3.5 w-3.5 shrink-0 accent-sky-500 disabled:cursor-not-allowed"
+                    />
+                    <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
+                    <span className="truncate">{col.name}</span>
+                  </span>
+                  <span className="shrink-0 rounded-full bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
+                    {col.document_count}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        )}
+
+        <p className="text-[10px] leading-relaxed text-slate-500">
+          None selected = searches all workspace documents; select collections to restrict this
+          agent&apos;s access.
+        </p>
+      </div>
+    );
+  }
 
   function openSaveForm() {
     if (!selected) return;
@@ -369,8 +465,38 @@ export function NodeInspector() {
                           : "border-slate-700 bg-slate-950 text-slate-100"
                       }`}
                     />
+                    {renderAuthorizedCollectionsSection()}
                   </div>
                 )}
+              </div>
+            )}
+
+            {selected.type === "tool" && selected.data.tool_kind === "rag" && (
+              <div
+                className={`rounded-lg border border-slate-800 bg-slate-900/70 p-3 ${
+                  isLinked ? "opacity-75" : ""
+                }`}
+              >
+                <div className="mb-1 text-[11px] font-medium text-slate-200">
+                  RAG Search Settings
+                </div>
+                <label className="mb-1 block text-[11px] text-slate-400">Top-K Chunks</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  disabled={isLinked}
+                  value={Number(selected.data.rag_top_k ?? 5)}
+                  onChange={(e) =>
+                    updateNodeData(selected.id, { rag_top_k: Number(e.target.value) })
+                  }
+                  className={`w-full rounded border px-2.5 py-1 focus:outline-none ${
+                    isLinked
+                      ? "cursor-not-allowed border-slate-800 bg-slate-950/60 text-slate-400"
+                      : "border-slate-700 bg-slate-950 text-slate-100"
+                  }`}
+                />
+                {renderAuthorizedCollectionsSection()}
               </div>
             )}
 

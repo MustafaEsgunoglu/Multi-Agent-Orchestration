@@ -129,7 +129,7 @@ def test_knowledge_collections_and_chunk_fts_models_and_rls() -> None:
 
 def test_alembic_0003_migration_metadata() -> None:
     migration = importlib.import_module("app.db.alembic.versions.0003_knowledge_collections_and_fts")
-    assert migration.revision == "0003_knowledge_collections_and_fts"
+    assert migration.revision == "0003_knowledge_collections_fts"
     assert migration.down_revision == "0002_node_pool_and_catalog"
     assert callable(migration.upgrade)
     assert callable(migration.downgrade)

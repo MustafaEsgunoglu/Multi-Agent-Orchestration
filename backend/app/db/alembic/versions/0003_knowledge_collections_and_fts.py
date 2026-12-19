@@ -1,6 +1,6 @@
 """Add knowledge_collections with RLS and chunk FTS columns.
 
-Revision ID: 0003_knowledge_collections_and_fts
+Revision ID: 0003_knowledge_collections_fts
 Revises: 0002_node_pool_and_catalog
 Create Date: 2026-12-19 14:45:00
 """
@@ -13,7 +13,7 @@ from sqlalchemy.dialects import postgresql
 
 from app.db.rls import build_rls_enable_sql
 
-revision = "0003_knowledge_collections_and_fts"
+revision = "0003_knowledge_collections_fts"
 down_revision = "0002_node_pool_and_catalog"
 branch_labels = None
 depends_on = None

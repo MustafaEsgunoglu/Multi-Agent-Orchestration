@@ -114,6 +114,13 @@ async def test_mcp_sse_client_lists_and_calls_tools() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
         assert request.headers["X-API-Key"] == "mcp-secret"
+        if body["method"] == "initialize":
+            return httpx.Response(
+                200,
+                json={"jsonrpc": "2.0", "id": body["id"], "result": {"protocolVersion": "2024-11-05"}},
+            )
+        if body["method"] == "notifications/initialized":
+            return httpx.Response(202)
         if body["method"] == "tools/list":
             sse_payload = (
                 "event: message\n"

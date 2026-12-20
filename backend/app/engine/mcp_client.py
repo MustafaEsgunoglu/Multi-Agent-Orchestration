@@ -309,29 +309,67 @@ class MCPClient:
         self._timeout = timeout
 
     async def _rpc_sse(self, method: str, params: dict[str, Any] | None = None) -> Any:
-        payload = {
-            "jsonrpc": "2.0",
-            "id": uuid4().hex,
-            "method": method,
-            "params": params or {},
-        }
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
             **self._auth_headers,
         }
+        init_payload = {
+            "jsonrpc": "2.0",
+            "id": uuid4().hex,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "orchestrator", "version": "1.0"},
+            },
+        }
+        notif_payload = {
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+            "params": {},
+        }
+        target_payload = {
+            "jsonrpc": "2.0",
+            "id": uuid4().hex,
+            "method": method,
+            "params": params or {},
+        }
         owns_client = self._http_client is None
         client = self._http_client or httpx.AsyncClient(timeout=self._timeout)
         should_fallback = False
         try:
-            response = await client.post(
+            init_resp = await client.post(
                 self.endpoint_or_command,
-                json=payload,
+                json=init_payload,
                 headers=headers,
             )
-            if response.status_code in (405, 404, 400):
+            if init_resp.status_code in (405, 404, 400):
                 should_fallback = True
             else:
+                init_resp.raise_for_status()
+                init_data = self._parse_json_or_sse_response(init_resp)
+                if "error" in init_data and init_data["error"] is not None:
+                    raise RuntimeError(f"MCP error: {init_data['error']}")
+                session_id = init_resp.headers.get("mcp-session-id")
+                session_headers = {
+                    **headers,
+                    **({"Mcp-Session-Id": session_id} if session_id else {}),
+                }
+
+                notif_resp = await client.post(
+                    self.endpoint_or_command,
+                    json=notif_payload,
+                    headers=session_headers,
+                )
+                if notif_resp.status_code not in (200, 202, 204):
+                    notif_resp.raise_for_status()
+
+                response = await client.post(
+                    self.endpoint_or_command,
+                    json=target_payload,
+                    headers=session_headers,
+                )
                 response.raise_for_status()
                 data = self._parse_json_or_sse_response(response)
                 if "error" in data and data["error"] is not None:
@@ -490,35 +528,87 @@ class MCPClient:
             stderr=asyncio.subprocess.PIPE,
         )
         assert proc.stdin is not None and proc.stdout is not None
-        request_line = (
-            json.dumps(
+        stdin = proc.stdin
+        stdout = proc.stdout
+
+        async def _write_message(payload: dict[str, Any]) -> None:
+            stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
+            await stdin.drain()
+
+        async def _read_response(expected_id: str) -> Any:
+            while True:
+                raw_line = await stdout.readline()
+                if not raw_line:
+                    raise RuntimeError(
+                        "MCP stdio stream closed before receiving RPC response."
+                    )
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    parsed = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(parsed, dict) or parsed.get("id") != expected_id:
+                    continue
+                if "error" in parsed and parsed["error"] is not None:
+                    raise RuntimeError(f"MCP stdio error: {parsed['error']}")
+                return parsed.get("result", {})
+
+        async def _run_session() -> Any:
+            init_id = uuid4().hex
+            await _write_message(
                 {
                     "jsonrpc": "2.0",
-                    "id": uuid4().hex,
+                    "id": init_id,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "clientInfo": {"name": "orchestrator", "version": "1.0"},
+                    },
+                }
+            )
+            await _read_response(init_id)
+
+            await _write_message(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "notifications/initialized",
+                    "params": {},
+                }
+            )
+
+            req_id = uuid4().hex
+            await _write_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
                     "method": method,
                     "params": params or {},
                 }
             )
-            + "\n"
-        )
-        try:
-            stdout, _ = await asyncio.wait_for(
-                proc.communicate(request_line.encode("utf-8")),
-                timeout=self._timeout,
-            )
-        finally:
-            if proc.returncode is None:
-                proc.kill()
+            return await _read_response(req_id)
 
-        for line in stdout.decode("utf-8", errors="replace").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            parsed = json.loads(line)
-            if "error" in parsed and parsed["error"] is not None:
-                raise RuntimeError(f"MCP stdio error: {parsed['error']}")
-            return parsed.get("result", {})
-        return {}
+        try:
+            return await asyncio.wait_for(_run_session(), timeout=self._timeout)
+        finally:
+            if not stdin.is_closing():
+                stdin.close()
+                try:
+                    await stdin.wait_closed()
+                except Exception:
+                    pass
+            if proc.returncode is None:
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    proc.terminate()
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=1.0)
+                    except asyncio.TimeoutError:
+                        proc.kill()
+                        await proc.wait()
 
     async def _rpc(self, method: str, params: dict[str, Any] | None = None) -> Any:
         if self.transport == "sse":

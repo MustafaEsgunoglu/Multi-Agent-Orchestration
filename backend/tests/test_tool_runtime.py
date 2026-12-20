@@ -42,6 +42,10 @@ class _FakeAsyncSession:
     async def execute(self, statement: Any) -> _FakeResult:
         self.executed_statements.append(statement)
         compiled = statement.compile()
+        sql_text = str(compiled).lower()
+        assert "tenant_id" in sql_text
+        assert "workspace_id" in sql_text
+        assert "is_active" in sql_text
         params = compiled.params
         for server in self._servers:
             if (

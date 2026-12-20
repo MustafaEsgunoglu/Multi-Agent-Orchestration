@@ -109,8 +109,8 @@ def _decrypt_auth_headers(server: McpServer, tenant_id: UUID) -> dict[str, str] 
     raw = decrypt_secret(server.encrypted_auth_headers, aad=str(tenant_id))
     try:
         data = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise ValueError("Invalid encrypted MCP auth headers payload.") from exc
+    except json.JSONDecodeError:
+        raise ValueError("Invalid encrypted MCP auth headers payload.") from None
     if not isinstance(data, dict):
         raise ValueError("Invalid encrypted MCP auth headers payload.")
     return {str(k): str(v) for k, v in data.items()}
@@ -250,7 +250,9 @@ def build_tool_executor(
                 )
                 content_type = response.headers.get("content-type", "")
                 body: Any = (
-                    response.json() if "application/json" in content_type else response.text
+                    response.json()
+                    if "application/json" in content_type.lower() and response.content
+                    else response.text
                 )
                 return {
                     "tool_kind": "http",

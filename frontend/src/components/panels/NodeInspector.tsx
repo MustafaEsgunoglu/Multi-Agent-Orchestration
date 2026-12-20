@@ -12,6 +12,7 @@ import Link from "next/link";
 import { type FormEvent, useEffect, useState } from "react";
 
 import { isPoolNodeType } from "@/components/canvas/nodeMeta";
+import { InspectorApiToolsSection } from "@/components/panels/InspectorApiToolsSection";
 import { InspectorKeySection } from "@/components/panels/InspectorKeySection";
 import { InspectorMcpSection } from "@/components/panels/InspectorMcpSection";
 import { InspectorToolParamsSection } from "@/components/panels/InspectorToolParamsSection";
@@ -27,6 +28,10 @@ import {
   TOOL_KINDS,
   getCollectionColorMeta,
 } from "@/lib/uiConstants";
+import {
+  type AgentHttpToolSpec,
+  type AgentOpenApiToolBinding,
+} from "@/schemas/workflow";
 import { useIntegrationsStore } from "@/stores/integrationsStore";
 import { useKnowledgeStore } from "@/stores/knowledgeStore";
 import { useNodePoolStore } from "@/stores/nodePoolStore";
@@ -111,6 +116,73 @@ export function NodeInspector() {
 
   const selectedToolIds = Array.isArray(selected?.data.tool_ids)
     ? selected.data.tool_ids.filter((id): id is string => typeof id === "string")
+    : [];
+
+  const selectedOpenApiTools: AgentOpenApiToolBinding[] = Array.isArray(
+    selected?.data.openapi_tools,
+  )
+    ? selected.data.openapi_tools.flatMap((item): AgentOpenApiToolBinding[] => {
+        if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+        const raw = item as Record<string, unknown>;
+        const authScheme =
+          raw.auth_scheme === "raw" || raw.auth_scheme === "none" ? raw.auth_scheme : "bearer";
+        return [
+          {
+            spec_url: typeof raw.spec_url === "string" ? raw.spec_url : "",
+            auth_api_key_id:
+              typeof raw.auth_api_key_id === "string" ? raw.auth_api_key_id : null,
+            auth_header_name:
+              typeof raw.auth_header_name === "string" ? raw.auth_header_name : "Authorization",
+            auth_scheme: authScheme,
+            allowed_operations: Array.isArray(raw.allowed_operations)
+              ? raw.allowed_operations.filter((op): op is string => typeof op === "string")
+              : [],
+          },
+        ];
+      })
+    : [];
+
+  const selectedHttpTools: AgentHttpToolSpec[] = Array.isArray(selected?.data.http_tools)
+    ? selected.data.http_tools.flatMap((item): AgentHttpToolSpec[] => {
+        if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+        const raw = item as Record<string, unknown>;
+        const method =
+          raw.method === "POST" ||
+          raw.method === "PUT" ||
+          raw.method === "PATCH" ||
+          raw.method === "DELETE"
+            ? raw.method
+            : "GET";
+        const authScheme =
+          raw.auth_scheme === "raw" || raw.auth_scheme === "none" ? raw.auth_scheme : "bearer";
+        const headers: Record<string, string> = {};
+        if (raw.headers && typeof raw.headers === "object" && !Array.isArray(raw.headers)) {
+          for (const [k, v] of Object.entries(raw.headers as Record<string, unknown>)) {
+            if (typeof v === "string") headers[k] = v;
+          }
+        }
+        const parametersSchema =
+          raw.parameters_schema &&
+          typeof raw.parameters_schema === "object" &&
+          !Array.isArray(raw.parameters_schema)
+            ? (raw.parameters_schema as Record<string, unknown>)
+            : { type: "object", properties: {} };
+        return [
+          {
+            name: typeof raw.name === "string" ? raw.name : "http_tool",
+            description: typeof raw.description === "string" ? raw.description : "",
+            method,
+            url: typeof raw.url === "string" ? raw.url : "https://",
+            headers,
+            auth_api_key_id:
+              typeof raw.auth_api_key_id === "string" ? raw.auth_api_key_id : null,
+            auth_header_name:
+              typeof raw.auth_header_name === "string" ? raw.auth_header_name : "Authorization",
+            auth_scheme: authScheme,
+            parameters_schema: parametersSchema,
+          },
+        ];
+      })
     : [];
 
   const selectedStaticParams =
@@ -512,6 +584,20 @@ export function NodeInspector() {
                   hasToken={hasToken}
                   onChangeServers={(ids) => updateNodeData(selected.id, { mcp_server_ids: ids })}
                   onChangeTools={(names) => updateNodeData(selected.id, { tool_ids: names })}
+                />
+
+                <InspectorApiToolsSection
+                  key={`${selected.id}-agent-api-tools`}
+                  openapiTools={selectedOpenApiTools}
+                  httpTools={selectedHttpTools}
+                  disabled={isLinked}
+                  hasToken={hasToken}
+                  onChangeOpenApiTools={(next) =>
+                    updateNodeData(selected.id, { openapi_tools: next })
+                  }
+                  onChangeHttpTools={(next) =>
+                    updateNodeData(selected.id, { http_tools: next })
+                  }
                 />
               </div>
             )}

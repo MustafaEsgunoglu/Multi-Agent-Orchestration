@@ -444,6 +444,81 @@ def test_build_pool_node_summary_includes_all_relevant_fields_and_truncates_prom
     assert "3600" in approval_summary
 
 
+def test_build_pool_node_summary_includes_openapi_http_tools_and_oauth_without_secrets() -> None:
+    ctx = _make_ctx()
+    long_http_desc = "D" * 160
+    oauth_openapi_id = str(uuid4())
+    oauth_http_id = str(uuid4())
+    agent_node = _make_pool_node(
+        ctx,
+        name="CRM Integration Agent",
+        node_type="agent",
+        description="Calls external CRM APIs.",
+        tags=["crm", "api"],
+        config={
+            "label": "CRM Integration Agent",
+            "provider": "openai",
+            "model": "gpt-4o-mini",
+            "system_prompt": "Manage CRM contacts.",
+            "openapi_tools": [
+                {
+                    "spec_url": "https://api.example.com/openapi.json",
+                    "allowed_operations": ["listContacts", "createContact"],
+                    "oauth_connection_id": oauth_openapi_id,
+                    "headers": {"Authorization": "Bearer super-secret-openapi-header"},
+                }
+            ],
+            "http_tools": [
+                {
+                    "name": "fetch_ticket",
+                    "method": "GET",
+                    "url": "https://support.example.com/api/tickets/{id}",
+                    "description": long_http_desc,
+                    "oauth_connection_id": oauth_http_id,
+                    "headers": {"Authorization": "Bearer super-secret-header"},
+                }
+            ],
+        },
+    )
+    summary = build_pool_node_summary(agent_node)
+    assert "https://api.example.com/openapi.json" in summary
+    assert "listContacts" in summary
+    assert "createContact" in summary
+    assert f"oauth_connection_id={oauth_openapi_id}" in summary
+
+    assert "fetch_ticket" in summary
+    assert "GET" in summary
+    assert "https://support.example.com/api/tickets/{id}" in summary
+    assert "D" * 120 in summary
+    assert "D" * 121 not in summary
+    assert f"oauth_connection_id={oauth_http_id}" in summary
+
+    assert "Bearer super-secret-header" not in summary
+    assert "Bearer super-secret-openapi-header" not in summary
+
+
+def test_build_pool_node_summary_tool_includes_oauth_connection_id() -> None:
+    ctx = _make_ctx()
+    oauth_tool_id = str(uuid4())
+    tool_node = _make_pool_node(
+        ctx,
+        name="GitHub PR Tool",
+        node_type="tool",
+        description="Creates pull requests via OpenAPI.",
+        tags=["github", "tool"],
+        config={
+            "label": "GitHub PR Tool",
+            "tool_kind": "openapi",
+            "openapi_spec_url": "https://api.github.com/openapi.json",
+            "operation_name": "createPullRequest",
+            "oauth_connection_id": oauth_tool_id,
+        },
+    )
+    summary = build_pool_node_summary(tool_node)
+    assert "Tool Settings:" in summary
+    assert f"oauth_connection_id={oauth_tool_id}" in summary
+
+
 def test_build_workflow_summary_includes_nodes_pool_links_and_edge_conditions() -> None:
     ctx = _make_ctx()
     pool_id = uuid4()

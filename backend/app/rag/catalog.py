@@ -34,6 +34,7 @@ SMALL_CATALOG_NODE_THRESHOLD = 20
 RRF_K = 60
 MAX_SYSTEM_PROMPT_CHARS = 1500
 MAX_NODE_SNIPPET_CHARS = 300
+MAX_HTTP_TOOL_DESC_CHARS = 120
 MAX_QUERY_TOKENS = 8
 
 
@@ -126,6 +127,48 @@ def build_pool_node_summary(node: NodePool) -> str:
     if mcp_server_ids:
         lines.append(f"MCP Server IDs: {', '.join(str(m) for m in mcp_server_ids)}")
 
+    openapi_tools = cfg.get("openapi_tools") or []
+    if openapi_tools:
+        openapi_strs: list[str] = []
+        for entry in openapi_tools:
+            if not isinstance(entry, dict):
+                continue
+            parts: list[str] = []
+            if entry.get("spec_url"):
+                parts.append(f"spec_url={entry['spec_url']}")
+            allowed_ops = entry.get("allowed_operations") or []
+            if allowed_ops:
+                parts.append(f"allowed_operations=[{', '.join(str(op) for op in allowed_ops)}]")
+            if entry.get("oauth_connection_id"):
+                parts.append(f"oauth_connection_id={entry['oauth_connection_id']}")
+            if parts:
+                openapi_strs.append(", ".join(parts))
+        if openapi_strs:
+            lines.append(f"OpenAPI Tools: {'; '.join(openapi_strs)}")
+
+    http_tools = cfg.get("http_tools") or []
+    if http_tools:
+        http_strs: list[str] = []
+        for entry in http_tools:
+            if not isinstance(entry, dict):
+                continue
+            parts = []
+            if entry.get("name"):
+                parts.append(f"name={entry['name']}")
+            if entry.get("method"):
+                parts.append(f"method={entry['method']}")
+            if entry.get("url"):
+                parts.append(f"url={entry['url']}")
+            http_desc = entry.get("description")
+            if http_desc:
+                parts.append(f"description={str(http_desc)[:MAX_HTTP_TOOL_DESC_CHARS]}")
+            if entry.get("oauth_connection_id"):
+                parts.append(f"oauth_connection_id={entry['oauth_connection_id']}")
+            if parts:
+                http_strs.append(", ".join(parts))
+        if http_strs:
+            lines.append(f"HTTP Tools: {'; '.join(http_strs)}")
+
     if node.node_type == "tool" or any(
         k in cfg for k in ("tool_kind", "mcp_server_id", "openapi_spec_url", "operation_name")
     ):
@@ -138,6 +181,8 @@ def build_pool_node_summary(node: NodePool) -> str:
             tool_parts.append(f"openapi_spec_url={cfg['openapi_spec_url']}")
         if cfg.get("operation_name"):
             tool_parts.append(f"operation_name={cfg['operation_name']}")
+        if cfg.get("oauth_connection_id"):
+            tool_parts.append(f"oauth_connection_id={cfg['oauth_connection_id']}")
         if cfg.get("static_params"):
             sorted_params = ", ".join(f"{k}={v}" for k, v in sorted(cfg["static_params"].items()))
             tool_parts.append(f"static_params=({sorted_params})")

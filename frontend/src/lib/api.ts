@@ -173,6 +173,28 @@ export interface DiscoveredToolRecord {
   metadata: Record<string, unknown>;
 }
 
+export interface RunAttachment {
+  id: string;
+  kind: "image" | "document";
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  data_url?: string | null;
+  extracted_text?: string | null;
+  page_count?: number | null;
+  truncated?: boolean;
+}
+
+export interface RunArtifact {
+  id: string;
+  kind: "image" | "file";
+  filename: string;
+  content_type: string;
+  data_url: string;
+  model?: string | null;
+  prompt?: string | null;
+}
+
 export interface ExecutionRunRecord {
   id: string;
   workflow_id: string;
@@ -461,6 +483,22 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
   return btoa(binary);
+}
+
+export async function parseRunAttachment(file: File): Promise<RunAttachment> {
+  const buffer = await file.arrayBuffer();
+  const content_base64 = arrayBufferToBase64(buffer);
+  const res = await fetch(`${API_BASE}/executions/attachments/parse`, {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify({
+      filename: file.name,
+      content_type: file.type || null,
+      content_base64,
+    }),
+  });
+  if (!res.ok) throw new Error(await parseError(res, `Failed to parse '${file.name}'`));
+  return res.json();
 }
 
 export async function listKnowledgeCollections(): Promise<KnowledgeCollectionRecord[]> {

@@ -1,7 +1,7 @@
 "use client";
 
 import { Plus, Sliders, Trash2 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 const BODY_HIGHLIGHT_METHODS = new Set(["POST", "PUT", "PATCH"]);
@@ -18,6 +18,15 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function safeStringify(value: unknown): string {
+  if (value === undefined) return "__undefined__";
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return "__unserializable__";
+  }
+}
+
 function recordToRows(raw: unknown, startId: number): { rows: KvRow[]; nextId: number } {
   if (!isPlainObject(raw)) {
     return { rows: [], nextId: startId };
@@ -32,6 +41,20 @@ function recordToRows(raw: unknown, startId: number): { rows: KvRow[]; nextId: n
     });
   }
   return { rows, nextId };
+}
+
+function findDuplicateKeys(rows: KvRow[]): string[] {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const trimmed = row.key.trim();
+    if (!trimmed) continue;
+    counts.set(trimmed, (counts.get(trimmed) ?? 0) + 1);
+  }
+  const duplicates: string[] = [];
+  for (const [key, count] of counts.entries()) {
+    if (count > 1) duplicates.push(key);
+  }
+  return duplicates;
 }
 
 function rowsToRecord(rows: KvRow[]): Record<string, string> {
@@ -54,12 +77,21 @@ function formatBodyInitial(body: unknown): string {
   }
 }
 
+function formatArgsInitial(params: Record<string, unknown>): string {
+  try {
+    return JSON.stringify(params, null, 2);
+  } catch {
+    return "{}";
+  }
+}
+
 interface KeyValueEditorProps {
   label: string;
   addLabel: string;
   keyPlaceholder: string;
   valuePlaceholder: string;
   rows: KvRow[];
+  duplicateKeys: string[];
   disabled: boolean;
   onAdd: () => void;
   onUpdate: (id: number, field: "key" | "value", nextValue: string) => void;
@@ -72,11 +104,14 @@ function KeyValueEditor({
   keyPlaceholder,
   valuePlaceholder,
   rows,
+  duplicateKeys,
   disabled,
   onAdd,
   onUpdate,
   onRemove,
 }: KeyValueEditorProps) {
+  const duplicateSet = useMemo(() => new Set(duplicateKeys), [duplicateKeys]);
+
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
@@ -98,35 +133,48 @@ function KeyValueEditor({
         </div>
       ) : (
         <div className="space-y-1.5">
-          {rows.map((row) => (
-            <div key={row.id} className="flex items-center gap-1">
-              <input
-                type="text"
-                disabled={disabled}
-                value={row.key}
-                placeholder={keyPlaceholder}
-                onChange={(e) => onUpdate(row.id, "key", e.target.value)}
-                className="w-2/5 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[10px] text-slate-100 focus:border-sky-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-              />
-              <input
-                type="text"
-                disabled={disabled}
-                value={row.value}
-                placeholder={valuePlaceholder}
-                onChange={(e) => onUpdate(row.id, "value", e.target.value)}
-                className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[10px] text-slate-100 focus:border-sky-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-              />
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() => onRemove(row.id)}
-                title="Remove row"
-                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border border-slate-700 bg-slate-900 text-slate-400 transition hover:border-rose-500/40 hover:bg-rose-950/40 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <Trash2 className="h-3 w-3" />
-              </button>
-            </div>
-          ))}
+          {rows.map((row) => {
+            const isDuplicate = duplicateSet.has(row.key.trim());
+            return (
+              <div key={row.id} className="flex items-center gap-1">
+                <input
+                  type="text"
+                  disabled={disabled}
+                  value={row.key}
+                  placeholder={keyPlaceholder}
+                  onChange={(e) => onUpdate(row.id, "key", e.target.value)}
+                  className={`w-2/5 rounded border bg-slate-950 px-2 py-1 font-mono text-[10px] text-slate-100 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 ${
+                    isDuplicate
+                      ? "border-rose-500/60 focus:border-rose-500"
+                      : "border-slate-700 focus:border-sky-500"
+                  }`}
+                />
+                <input
+                  type="text"
+                  disabled={disabled}
+                  value={row.value}
+                  placeholder={valuePlaceholder}
+                  onChange={(e) => onUpdate(row.id, "value", e.target.value)}
+                  className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[10px] text-slate-100 focus:border-sky-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                />
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => onRemove(row.id)}
+                  title="Remove row"
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border border-slate-700 bg-slate-900 text-slate-400 transition hover:border-rose-500/40 hover:bg-rose-950/40 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {duplicateKeys.length > 0 && (
+        <div className="rounded border border-rose-500/40 bg-rose-950/50 px-2 py-1 text-[10px] text-rose-300">
+          Duplicate key(s): {duplicateKeys.join(", ")}
         </div>
       )}
     </div>
@@ -141,23 +189,70 @@ export function InspectorToolParamsSection(props: {
 }) {
   const { toolKind, staticParams, onChangeStaticParams, disabled = false } = props;
 
-  const initialHeaders = recordToRows(staticParams.headers, 1);
-  const initialParams = recordToRows(staticParams.params, initialHeaders.nextId);
-  const nextRowIdRef = useRef<number>(initialParams.nextId);
+  const nextRowIdRef = useRef<number>(1);
+  const lastEmittedRef = useRef<Record<string, unknown>>(staticParams);
+  const lastHeadersSigRef = useRef<string>(safeStringify(staticParams.headers));
+  const lastParamsSigRef = useRef<string>(safeStringify(staticParams.params));
+  const lastBodySigRef = useRef<string>(safeStringify(staticParams.body));
+  const lastArgsSigRef = useRef<string>(safeStringify(staticParams));
 
-  const [headerRows, setHeaderRows] = useState<KvRow[]>(() => initialHeaders.rows);
-  const [paramRows, setParamRows] = useState<KvRow[]>(() => initialParams.rows);
+  const [headerRows, setHeaderRows] = useState<KvRow[]>(() => {
+    const converted = recordToRows(staticParams.headers, nextRowIdRef.current);
+    nextRowIdRef.current = converted.nextId;
+    return converted.rows;
+  });
+  const [paramRows, setParamRows] = useState<KvRow[]>(() => {
+    const converted = recordToRows(staticParams.params, nextRowIdRef.current);
+    nextRowIdRef.current = converted.nextId;
+    return converted.rows;
+  });
   const [bodyText, setBodyText] = useState<string>(() => formatBodyInitial(staticParams.body));
   const [bodyError, setBodyError] = useState<string | null>(null);
 
-  const [argsText, setArgsText] = useState<string>(() => {
-    try {
-      return JSON.stringify(staticParams, null, 2);
-    } catch {
-      return "{}";
-    }
-  });
+  const [argsText, setArgsText] = useState<string>(() => formatArgsInitial(staticParams));
   const [argsError, setArgsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (staticParams === lastEmittedRef.current) {
+      return;
+    }
+    lastEmittedRef.current = staticParams;
+
+    if (toolKind === "http") {
+      const nextHeadersSig = safeStringify(staticParams.headers);
+      if (nextHeadersSig !== lastHeadersSigRef.current) {
+        lastHeadersSigRef.current = nextHeadersSig;
+        const converted = recordToRows(staticParams.headers, nextRowIdRef.current);
+        nextRowIdRef.current = converted.nextId;
+        setHeaderRows(converted.rows);
+      }
+
+      const nextParamsSig = safeStringify(staticParams.params);
+      if (nextParamsSig !== lastParamsSigRef.current) {
+        lastParamsSigRef.current = nextParamsSig;
+        const converted = recordToRows(staticParams.params, nextRowIdRef.current);
+        nextRowIdRef.current = converted.nextId;
+        setParamRows(converted.rows);
+      }
+
+      const nextBodySig = safeStringify(staticParams.body);
+      if (nextBodySig !== lastBodySigRef.current) {
+        lastBodySigRef.current = nextBodySig;
+        setBodyText(formatBodyInitial(staticParams.body));
+        setBodyError(null);
+      }
+    } else {
+      const nextArgsSig = safeStringify(staticParams);
+      if (nextArgsSig !== lastArgsSigRef.current) {
+        lastArgsSigRef.current = nextArgsSig;
+        setArgsText(formatArgsInitial(staticParams));
+        setArgsError(null);
+      }
+    }
+  }, [staticParams, toolKind]);
+
+  const duplicateHeaderKeys = useMemo(() => findDuplicateKeys(headerRows), [headerRows]);
+  const duplicateParamKeys = useMemo(() => findDuplicateKeys(paramRows), [paramRows]);
 
   const currentMethodRaw =
     typeof staticParams.method === "string" ? staticParams.method.toUpperCase() : "GET";
@@ -166,7 +261,15 @@ export function InspectorToolParamsSection(props: {
     : "GET";
   const bodyHighlighted = BODY_HIGHLIGHT_METHODS.has(currentMethod);
 
+  function emit(next: Record<string, unknown>) {
+    lastEmittedRef.current = next;
+    onChangeStaticParams(next);
+  }
+
   function commitRecordField(field: "headers" | "params", rows: KvRow[]) {
+    if (findDuplicateKeys(rows).length > 0) {
+      return;
+    }
     const record = rowsToRecord(rows);
     const next = { ...staticParams };
     if (Object.keys(record).length > 0) {
@@ -174,7 +277,13 @@ export function InspectorToolParamsSection(props: {
     } else {
       delete next[field];
     }
-    onChangeStaticParams(next);
+    const sig = safeStringify(next[field]);
+    if (field === "headers") {
+      lastHeadersSigRef.current = sig;
+    } else {
+      lastParamsSigRef.current = sig;
+    }
+    emit(next);
   }
 
   function handleAddHeader() {
@@ -218,13 +327,16 @@ export function InspectorToolParamsSection(props: {
       setBodyError(null);
       const next = { ...staticParams };
       delete next.body;
-      onChangeStaticParams(next);
+      lastBodySigRef.current = safeStringify(next.body);
+      emit(next);
       return;
     }
     try {
       const parsed: unknown = JSON.parse(trimmed);
       setBodyError(null);
-      onChangeStaticParams({ ...staticParams, body: parsed });
+      const next = { ...staticParams, body: parsed };
+      lastBodySigRef.current = safeStringify(next.body);
+      emit(next);
     } catch (err) {
       setBodyError(err instanceof Error ? `Invalid JSON: ${err.message}` : "Invalid JSON.");
     }
@@ -235,17 +347,20 @@ export function InspectorToolParamsSection(props: {
     const trimmed = raw.trim();
     if (!trimmed) {
       setArgsError(null);
-      onChangeStaticParams({});
+      const next = {};
+      lastArgsSigRef.current = safeStringify(next);
+      emit(next);
       return;
     }
     try {
       const parsed: unknown = JSON.parse(trimmed);
       if (!isPlainObject(parsed)) {
-        setArgsError("Arguments must be a JSON object (e.g. { \"key\": \"value\" }).");
+        setArgsError('Arguments must be a JSON object (e.g. { "key": "value" }).');
         return;
       }
       setArgsError(null);
-      onChangeStaticParams(parsed);
+      lastArgsSigRef.current = safeStringify(parsed);
+      emit(parsed);
     } catch (err) {
       setArgsError(err instanceof Error ? `Invalid JSON: ${err.message}` : "Invalid JSON.");
     }
@@ -272,7 +387,7 @@ export function InspectorToolParamsSection(props: {
               disabled={disabled}
               value={currentMethod}
               onChange={(e) =>
-                onChangeStaticParams({
+                emit({
                   ...staticParams,
                   method: e.target.value,
                 })
@@ -293,6 +408,7 @@ export function InspectorToolParamsSection(props: {
             keyPlaceholder="Header-Name"
             valuePlaceholder="value"
             rows={headerRows}
+            duplicateKeys={duplicateHeaderKeys}
             disabled={disabled}
             onAdd={handleAddHeader}
             onUpdate={handleUpdateHeader}
@@ -305,6 +421,7 @@ export function InspectorToolParamsSection(props: {
             keyPlaceholder="param"
             valuePlaceholder="value"
             rows={paramRows}
+            duplicateKeys={duplicateParamKeys}
             disabled={disabled}
             onAdd={handleAddParam}
             onUpdate={handleUpdateParam}

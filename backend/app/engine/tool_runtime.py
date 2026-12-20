@@ -350,6 +350,10 @@ def build_tool_executor(
             model = str(params.get("model") or "gpt-image-1")
             size = str(params.get("size") or "1024x1024")
             operation = (node.data.operation_name or "generate").strip().lower()
+            if operation not in ("generate", "edit"):
+                raise ValueError(
+                    f"Unsupported image operation '{operation}'. Expected 'generate' or 'edit'."
+                )
             client = image_client or LiteLLMClient()
 
             if operation == "edit":
@@ -386,11 +390,12 @@ def build_tool_executor(
                 "model": img_res.model,
                 "prompt": prompt,
             }
+            action_label = "Edited image" if operation == "edit" else "Generated image"
             return {
                 "tool_kind": "image",
                 "operation": operation,
                 "model": img_res.model,
-                "output": f"Generated image ({artifact['filename']}) using {img_res.model}.",
+                "output": f"{action_label} ({artifact['filename']}) using {img_res.model}.",
                 "artifacts": [artifact],
             }
 

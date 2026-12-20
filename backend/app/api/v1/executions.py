@@ -174,6 +174,13 @@ async def parse_execution_attachment(
             detail="Attachment base64 payload is empty.",
         )
 
+    max_b64_len = (_MAX_DOCUMENT_BYTES * 4) // 3 + 16
+    if len(clean_b64) > max_b64_len:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Attachment payload exceeds the 10 MB limit.",
+        )
+
     try:
         raw_bytes = base64.b64decode(clean_b64, validate=True)
     except (binascii.Error, ValueError) as exc:
@@ -189,12 +196,10 @@ async def parse_execution_attachment(
     if is_image:
         if len(raw_bytes) > _MAX_IMAGE_BYTES:
             raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail="Image attachment exceeds the 5 MB limit.",
             )
         mime = _IMAGE_EXTENSIONS.get(ext) or raw_mime
-        if mime == "image/jpg":
-            mime = "image/jpeg"
         return RunAttachmentResponse(
             id=str(uuid4()),
             kind="image",
@@ -216,14 +221,20 @@ async def parse_execution_attachment(
     if is_document:
         if len(raw_bytes) > _MAX_DOCUMENT_BYTES:
             raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail="Document attachment exceeds the 10 MB limit.",
             )
-        parsed = parse_document_bytes(
-            raw_bytes,
-            filename=payload.filename,
-            content_type=payload.content_type,
-        )
+        try:
+            parsed = parse_document_bytes(
+                raw_bytes,
+                filename=payload.filename,
+                content_type=payload.content_type,
+            )
+        except Exception as exc:  # noqa: BLE001 — reject corrupt/invalid documents cleanly
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Failed to parse document '{payload.filename}': {exc}",
+            ) from exc
         extracted_text = parsed.text
         truncated = False
         if len(extracted_text) > _MAX_EXTRACTED_CHARS:

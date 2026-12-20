@@ -14,6 +14,7 @@ import { type FormEvent, useEffect, useState } from "react";
 import { isPoolNodeType } from "@/components/canvas/nodeMeta";
 import { InspectorKeySection } from "@/components/panels/InspectorKeySection";
 import { InspectorMcpSection } from "@/components/panels/InspectorMcpSection";
+import { InspectorToolParamsSection } from "@/components/panels/InspectorToolParamsSection";
 import { PoolNodeModal } from "@/components/panels/PoolNodeModal";
 import {
   type DiscoveredToolRecord,
@@ -733,6 +734,24 @@ export function NodeInspector() {
                     </div>
                   </div>
                 )}
+
+                {(() => {
+                  const toolKind = String(selected.data.tool_kind || "mcp");
+                  if (toolKind === "http" || toolKind === "openapi" || toolKind === "mcp") {
+                    return (
+                      <InspectorToolParamsSection
+                        key={`${selected.id}-tool-params-${toolKind}`}
+                        toolKind={toolKind}
+                        staticParams={selectedStaticParams}
+                        disabled={isLinked}
+                        onChangeStaticParams={(next) =>
+                          updateNodeData(selected.id, { static_params: next })
+                        }
+                      />
+                    );
+                  }
+                  return null;
+                })()}
 
                 {selected.data.tool_kind === "image" && (() => {
                   const IMAGE_PRESET_MODELS = ["gpt-image-1", "dall-e-3"] as const;

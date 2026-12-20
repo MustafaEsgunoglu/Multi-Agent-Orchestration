@@ -734,6 +734,153 @@ export function NodeInspector() {
                   </div>
                 )}
 
+                {selected.data.tool_kind === "image" && (() => {
+                  const IMAGE_PRESET_MODELS = ["gpt-image-1", "dall-e-3"] as const;
+                  const currentImageModel =
+                    typeof selectedStaticParams.model === "string"
+                      ? selectedStaticParams.model
+                      : "gpt-image-1";
+                  const isCustomImageModel = !IMAGE_PRESET_MODELS.includes(
+                    currentImageModel as (typeof IMAGE_PRESET_MODELS)[number],
+                  );
+                  const currentImageSize =
+                    typeof selectedStaticParams.size === "string"
+                      ? selectedStaticParams.size
+                      : "1024x1024";
+                  const currentImagePrompt =
+                    typeof selectedStaticParams.prompt === "string"
+                      ? selectedStaticParams.prompt
+                      : "";
+                  const currentOperation =
+                    selected.data.operation_name === "edit" ? "edit" : "generate";
+
+                  return (
+                    <div
+                      className={`space-y-3 rounded-lg border border-slate-800 bg-slate-900/70 p-3 ${
+                        isLinked ? "opacity-75" : ""
+                      }`}
+                    >
+                      <div className="text-[11px] font-medium text-slate-200">
+                        Image Generation / Editing
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-[11px] text-slate-400">Operation</label>
+                        <select
+                          disabled={isLinked}
+                          value={currentOperation}
+                          onChange={(e) =>
+                            updateNodeData(selected.id, { operation_name: e.target.value })
+                          }
+                          className={`w-full rounded-md border px-2.5 py-1.5 focus:outline-none ${lockedInputClass}`}
+                        >
+                          <option value="generate">generate</option>
+                          <option value="edit">edit</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-[11px] text-slate-400">Model</label>
+                        <select
+                          disabled={isLinked}
+                          value={isCustomImageModel ? "__custom__" : currentImageModel}
+                          onChange={(e) => {
+                            const nextModel = e.target.value === "__custom__" ? "" : e.target.value;
+                            updateNodeData(selected.id, {
+                              static_params: {
+                                ...selectedStaticParams,
+                                model: nextModel,
+                              },
+                            });
+                          }}
+                          className={`w-full rounded-md border px-2.5 py-1.5 font-mono focus:outline-none ${lockedInputClass}`}
+                        >
+                          <option value="gpt-image-1">gpt-image-1</option>
+                          <option value="dall-e-3">dall-e-3</option>
+                          <option value="__custom__">Custom model ID...</option>
+                        </select>
+
+                        {isCustomImageModel && (
+                          <input
+                            type="text"
+                            disabled={isLinked}
+                            placeholder="e.g. gpt-image-1"
+                            value={currentImageModel}
+                            onChange={(e) =>
+                              updateNodeData(selected.id, {
+                                static_params: {
+                                  ...selectedStaticParams,
+                                  model: e.target.value,
+                                },
+                              })
+                            }
+                            className={`mt-2 w-full rounded-md border px-2.5 py-1.5 font-mono focus:outline-none ${lockedInputClass}`}
+                          />
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-[11px] text-slate-400">Size</label>
+                        <select
+                          disabled={isLinked}
+                          value={currentImageSize}
+                          onChange={(e) =>
+                            updateNodeData(selected.id, {
+                              static_params: {
+                                ...selectedStaticParams,
+                                size: e.target.value,
+                              },
+                            })
+                          }
+                          className={`w-full rounded-md border px-2.5 py-1.5 font-mono focus:outline-none ${lockedInputClass}`}
+                        >
+                          <option value="1024x1024">1024x1024</option>
+                          <option value="1536x1024">1536x1024</option>
+                          <option value="1024x1536">1024x1536</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-[11px] text-slate-400">
+                          Prompt Template
+                        </label>
+                        <textarea
+                          rows={3}
+                          disabled={isLinked}
+                          placeholder="{{last_output}}"
+                          value={currentImagePrompt}
+                          onChange={(e) =>
+                            updateNodeData(selected.id, {
+                              static_params: {
+                                ...selectedStaticParams,
+                                prompt: e.target.value,
+                              },
+                            })
+                          }
+                          className={`w-full rounded-md border p-2 focus:outline-none ${lockedInputClass}`}
+                        />
+                        <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
+                          Leave blank to use previous node output or run input prompt.
+                        </p>
+                      </div>
+
+                      <InspectorKeySection
+                        key={`${selected.id}-image-key`}
+                        label="Image API Key"
+                        selectedKeyId={
+                          typeof selected.data.auth_api_key_id === "string"
+                            ? selected.data.auth_api_key_id
+                            : null
+                        }
+                        defaultProvider="openai"
+                        disabled={isLinked}
+                        hasToken={hasToken}
+                        onSelectKey={(id) => updateNodeData(selected.id, { auth_api_key_id: id })}
+                      />
+                    </div>
+                  );
+                })()}
+
                 {selected.data.tool_kind === "rag" && (
                   <div
                     className={`rounded-lg border border-slate-800 bg-slate-900/70 p-3 ${

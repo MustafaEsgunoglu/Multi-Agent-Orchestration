@@ -12,7 +12,7 @@ import {
   useReactFlow,
   type NodeTypes,
 } from "@xyflow/react";
-import { CheckCircle2, CopyPlus, Play, RotateCcw, Save, X, Zap } from "lucide-react";
+import { CheckCircle2, CopyPlus, Play, RotateCcw, Save, TerminalSquare, X, Zap } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type DragEvent } from "react";
 
@@ -27,11 +27,14 @@ import {
   HumanApprovalModal,
   PendingApprovalState,
 } from "@/components/panels/HumanApprovalModal";
+import { RunStudioPanel } from "@/components/panels/RunStudioPanel";
 import {
   createWorkflow,
   executeWorkflowOnBackend,
   getStoredToken,
   type NodePoolRecord,
+  type RunArtifact,
+  type RunAttachment,
   resumeDevWorkflowRun,
   resumeExecutionRun,
   streamDevWorkflowRun,
@@ -52,6 +55,35 @@ const nodeTypes: NodeTypes = {
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function extractArtifacts(raw: unknown): RunArtifact[] {
+  if (!Array.isArray(raw)) return [];
+  const out: RunArtifact[] = [];
+  for (const item of raw) {
+    if (
+      item &&
+      typeof item === "object" &&
+      typeof (item as Record<string, unknown>).id === "string" &&
+      typeof (item as Record<string, unknown>).data_url === "string"
+    ) {
+      out.push(item as RunArtifact);
+    }
+  }
+  return out;
+}
+
+function mergeArtifacts(existing: RunArtifact[], incoming: RunArtifact[]): RunArtifact[] {
+  if (incoming.length === 0) return existing;
+  const seen = new Set(existing.map((a) => a.id));
+  const next = [...existing];
+  for (const art of incoming) {
+    if (!seen.has(art.id)) {
+      seen.add(art.id);
+      next.push(art);
+    }
+  }
+  return next;
+}
 
 function WorkflowCanvasInner() {
   const router = useRouter();
@@ -85,6 +117,9 @@ function WorkflowCanvasInner() {
   const [pendingApproval, setPendingApproval] = useState<PendingApprovalState | null>(null);
   const [livePrompt, setLivePrompt] = useState("Hello, please run a quick test of this workflow.");
   const [liveOutput, setLiveOutput] = useState<string | null>(null);
+  const [attachments, setAttachments] = useState<RunAttachment[]>([]);
+  const [liveArtifacts, setLiveArtifacts] = useState<RunArtifact[]>([]);
+  const [runPanelExpanded, setRunPanelExpanded] = useState(true);
   const [isDragOver, setIsDragOver] = useState(false);
 
   function openApprovalModal(
@@ -126,6 +161,8 @@ function WorkflowCanvasInner() {
         setNodeStatus(pendingApproval.nodeId, "completed");
         const out = resumed.output_payload?.result;
         if (out) setLiveOutput(String(out));
+        const savedArtifacts = extractArtifacts(resumed.output_payload?.artifacts);
+        if (savedArtifacts.length > 0) setLiveArtifacts(savedArtifacts);
         setRunSummary(resumed.total_tokens, Number(resumed.estimated_cost_usd), false);
         setToast({
           kind: "ok",
@@ -150,6 +187,8 @@ function WorkflowCanvasInner() {
         setNodeStatus(pendingApproval.nodeId, "completed");
         const out = resumed.output?.result;
         if (out) setLiveOutput(String(out));
+        const devArtifacts = extractArtifacts(resumed.output?.artifacts);
+        if (devArtifacts.length > 0) setLiveArtifacts(devArtifacts);
         setRunSummary(resumed.total_tokens, Number(resumed.total_cost_usd), false);
         setToast({
           kind: "ok",
@@ -302,7 +341,26 @@ function WorkflowCanvasInner() {
   function handleResetRun() {
     resetRunOverlay();
     setLiveOutput(null);
+    setLiveArtifacts([]);
     setToast(null);
+  }
+
+  function handleAddAttachments(items: RunAttachment[]) {
+    setAttachments((prev) => {
+      const seen = new Set(prev.map((item) => item.id));
+      const next = [...prev];
+      for (const item of items) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          next.push(item);
+        }
+      }
+      return next;
+    });
+  }
+
+  function handleRemoveAttachment(id: string) {
+    setAttachments((prev) => prev.filter((item) => item.id !== id));
   }
 
   async function handleLiveRun() {
@@ -313,13 +371,20 @@ function WorkflowCanvasInner() {
     }
     resetRunOverlay();
     setLiveOutput(null);
+    setLiveArtifacts([]);
+    setRunPanelExpanded(true);
     setRunSummary(0, 0, true);
+
+    const runInput: Record<string, unknown> = {
+      prompt: livePrompt,
+      ...(attachments.length > 0 ? { attachments } : {}),
+    };
 
     // If signed in and working on a saved Supabase workflow, persist run & steps to DB!
     if (getStoredToken() && UUID_REGEX.test(activeWorkflowId)) {
       setToast({ kind: "ok", text: "Executing saved workflow & recording run..." });
       try {
-        const run = await executeWorkflowOnBackend(activeWorkflowId, { prompt: livePrompt });
+        const run = await executeWorkflowOnBackend(activeWorkflowId, runInput);
         for (const step of run.steps ?? []) {
           setNodeStatus(step.node_id, step.status === "failed" ? "failed" : "completed");
         }
@@ -335,6 +400,8 @@ function WorkflowCanvasInner() {
         } else {
           const out = run.output_payload?.result;
           if (out) setLiveOutput(String(out));
+          const savedArtifacts = extractArtifacts(run.output_payload?.artifacts);
+          if (savedArtifacts.length > 0) setLiveArtifacts(savedArtifacts);
           setToast({
             kind: "ok",
             text: `Saved run #${run.id.slice(0, 8)} completed: ${run.total_tokens} tokens ($${Number(run.estimated_cost_usd).toFixed(6)}) — visible in Execution Runs!`,
@@ -357,7 +424,7 @@ function WorkflowCanvasInner() {
     let latestTokens = 0;
     let latestCost = 0;
     try {
-      await streamDevWorkflowRun(exported.definition, { prompt: livePrompt }, (event, data) => {
+      await streamDevWorkflowRun(exported.definition, runInput, (event, data) => {
         if (event === "node_completed") {
           const nodeId = String(data.node_id || "");
           if (nodeId) setNodeStatus(nodeId, "completed");
@@ -365,6 +432,10 @@ function WorkflowCanvasInner() {
           if (typeof data.total_cost_usd === "number") latestCost = data.total_cost_usd;
           if (typeof data.last_output === "string" && data.last_output) {
             setLiveOutput(data.last_output);
+          }
+          const stepArtifacts = extractArtifacts(data.artifacts);
+          if (stepArtifacts.length > 0) {
+            setLiveArtifacts((prev) => mergeArtifacts(prev, stepArtifacts));
           }
           setRunSummary(latestTokens, latestCost, true);
         } else if (event === "human_approval_required") {
@@ -382,6 +453,10 @@ function WorkflowCanvasInner() {
         } else if (event === "run_completed") {
           const out = data.output as Record<string, unknown> | undefined;
           if (out?.result) setLiveOutput(String(out.result));
+          const finalArtifacts = extractArtifacts(out?.artifacts);
+          if (finalArtifacts.length > 0) {
+            setLiveArtifacts(finalArtifacts);
+          }
           latestTokens = Number(data.total_tokens ?? latestTokens);
           latestCost = Number(data.total_cost_usd ?? latestCost);
           setToast({
@@ -452,18 +527,30 @@ function WorkflowCanvasInner() {
   const showSavedState = !isDirty && isSavedRecord;
 
   return (
-    <div className="relative flex h-full flex-1 flex-col bg-[#0b0f19]">
+    <div className="relative flex h-full min-h-0 flex-1 flex-col bg-[#0b0f19]">
       {/* Studio Single-Row Top Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-950/90 px-4 py-2">
-        <div className="flex min-w-[200px] max-w-md flex-1 items-center gap-2">
-          <span className="shrink-0 text-[11px] font-medium text-slate-400">Live Input</span>
-          <input
-            type="text"
-            value={livePrompt}
-            onChange={(e) => setLivePrompt(e.target.value)}
-            placeholder="Enter prompt for live LangGraph execution..."
-            className="w-full rounded border border-slate-800 bg-slate-900 px-2.5 py-1 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
-          />
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setRunPanelExpanded((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition ${
+              runPanelExpanded
+                ? "border-emerald-500/40 bg-emerald-950/30 text-emerald-200 hover:bg-emerald-900/40"
+                : "border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600 hover:text-slate-100"
+            }`}
+          >
+            <TerminalSquare className="h-3.5 w-3.5 text-emerald-400" />
+            <span>Run Panel</span>
+            {attachments.length > 0 && (
+              <span className="rounded-full bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+                {attachments.length}
+              </span>
+            )}
+            {(Boolean(liveOutput) || liveArtifacts.length > 0) && (
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            )}
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -561,28 +648,9 @@ function WorkflowCanvasInner() {
         </div>
       )}
 
-      {liveOutput && (
-        <div className="max-h-36 overflow-y-auto border-b border-slate-800 bg-slate-900/90 px-4 py-2 text-xs text-slate-200">
-          <div className="mb-1 flex items-center justify-between gap-2">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-400">
-              Live Output
-            </div>
-            <button
-              type="button"
-              onClick={() => setLiveOutput(null)}
-              aria-label="Close live output"
-              className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          <div className="whitespace-pre-wrap leading-relaxed">{liveOutput}</div>
-        </div>
-      )}
-
       {/* React Flow Canvas */}
       <div
-        className={`relative flex-1 transition-shadow ${
+        className={`relative min-h-0 flex-1 transition-shadow ${
           isDragOver ? "ring-2 ring-inset ring-sky-500/40" : ""
         }`}
         onDragOver={handleDragOver}
@@ -608,6 +676,23 @@ function WorkflowCanvasInner() {
           <MiniMap nodeColor="#38bdf8" maskColor="rgba(11, 15, 25, 0.75)" />
         </ReactFlow>
       </div>
+
+      <RunStudioPanel
+        prompt={livePrompt}
+        onPromptChange={setLivePrompt}
+        attachments={attachments}
+        onAddAttachments={handleAddAttachments}
+        onRemoveAttachment={handleRemoveAttachment}
+        output={liveOutput}
+        artifacts={liveArtifacts}
+        isRunning={isRunning}
+        totalTokens={totalTokens}
+        totalCostUsd={totalCostUsd}
+        expanded={runPanelExpanded}
+        onToggleExpanded={() => setRunPanelExpanded((prev) => !prev)}
+        onRun={() => void handleLiveRun()}
+        onReset={handleResetRun}
+      />
 
       {pendingApproval && (
         <HumanApprovalModal

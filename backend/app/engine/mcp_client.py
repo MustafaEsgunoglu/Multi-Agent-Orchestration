@@ -7,6 +7,7 @@ import json
 import shlex
 from dataclasses import dataclass, field
 from typing import Any, Literal
+from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
 import httpx
@@ -23,6 +24,70 @@ class DynamicToolSpec:
     parameters_schema: dict[str, Any]
     source_kind: Literal["mcp", "openapi"]
     metadata: dict[str, Any] = field(default_factory=dict)
+
+
+def validate_http_url(url: str) -> str:
+    """Validate that a URL uses http:// or https:// with a non-empty host."""
+    cleaned = url.strip()
+    parts = urlsplit(cleaned)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError(f"Unsupported or invalid URL: {url!r}")
+    return cleaned
+
+
+async def fetch_openapi_spec(
+    spec_url: str,
+    *,
+    auth_headers: dict[str, str] | None = None,
+    http_client: httpx.AsyncClient | None = None,
+    timeout: float = 15.0,
+) -> tuple[dict[str, Any], str]:
+    """Fetch an OpenAPI 3.x / Swagger 2.x JSON document and derive its base URL."""
+    validated_url = validate_http_url(spec_url)
+    parts = urlsplit(validated_url)
+    headers = dict(auth_headers or {})
+
+    owns_client = http_client is None
+    client = http_client or httpx.AsyncClient(timeout=timeout)
+    try:
+        response = await client.get(validated_url, headers=headers)
+        response.raise_for_status()
+        spec = response.json()
+    finally:
+        if owns_client:
+            await client.aclose()
+
+    if not isinstance(spec, dict):
+        raise ValueError("OpenAPI specification response must be a JSON object.")
+
+    servers = spec.get("servers")
+    if isinstance(servers, list) and servers and isinstance(servers[0], dict) and servers[0].get("url"):
+        raw_server = str(servers[0]["url"]).strip()
+        if raw_server.startswith(("http://", "https://")):
+            resolved_base_url = raw_server.rstrip("/")
+        else:
+            origin = f"{parts.scheme}://{parts.netloc}/"
+            resolved_base_url = urljoin(origin, raw_server.lstrip("/")).rstrip("/")
+    elif spec.get("host"):
+        schemes = spec.get("schemes") or ["https"]
+        base_path = spec.get("basePath", "")
+        resolved_base_url = f"{schemes[0]}://{spec['host']}{base_path}".rstrip("/")
+    else:
+        resolved_base_url = f"{parts.scheme}://{parts.netloc}"
+
+    return spec, resolved_base_url
+
+
+def dynamic_tool_to_openai_schema(tool: DynamicToolSpec) -> dict[str, Any]:
+    """Convert a DynamicToolSpec into an OpenAI-compatible function tool schema."""
+    return {
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": tool.parameters_schema,
+        },
+    }
 
 
 def parse_openapi_spec(
@@ -203,11 +268,127 @@ class MCPClient:
                 json=payload,
                 headers=headers,
             )
+            if response.status_code in (405, 404, 400):
+                return await self._rpc_legacy_sse(method, params)
             response.raise_for_status()
             data = self._parse_json_or_sse_response(response)
             if "error" in data and data["error"] is not None:
                 raise RuntimeError(f"MCP error: {data['error']}")
             return data.get("result", {})
+        finally:
+            if owns_client:
+                await client.aclose()
+
+    async def _rpc_legacy_sse(self, method: str, params: dict[str, Any] | None = None) -> Any:
+        sse_headers = {
+            "Accept": "text/event-stream",
+            **self._auth_headers,
+        }
+        post_headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            **self._auth_headers,
+        }
+        owns_client = self._http_client is None
+        client = self._http_client or httpx.AsyncClient(timeout=self._timeout)
+        try:
+            async with client.stream(
+                "GET",
+                self.endpoint_or_command,
+                headers=sse_headers,
+            ) as response:
+                response.raise_for_status()
+                line_iter = response.aiter_lines()
+                current_event: str | None = None
+                messages_url: str | None = None
+
+                async def _read_endpoint() -> str:
+                    nonlocal current_event
+                    async for raw_line in line_iter:
+                        line = raw_line.strip()
+                        if not line:
+                            current_event = None
+                            continue
+                        if line.startswith("event:"):
+                            current_event = line[len("event:") :].strip()
+                            continue
+                        if line.startswith("data:"):
+                            data_str = line[len("data:") :].strip()
+                            if not data_str:
+                                continue
+                            if current_event == "endpoint":
+                                return data_str
+                            try:
+                                json.loads(data_str)
+                            except ValueError:
+                                return data_str
+                    raise RuntimeError("MCP SSE stream closed before receiving endpoint event.")
+
+                raw_endpoint = await asyncio.wait_for(_read_endpoint(), timeout=self._timeout)
+                messages_url = validate_http_url(urljoin(self.endpoint_or_command, raw_endpoint))
+
+                init_payload = {
+                    "jsonrpc": "2.0",
+                    "id": uuid4().hex,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "clientInfo": {"name": "orchestrator", "version": "1.0"},
+                    },
+                }
+                init_resp = await client.post(messages_url, json=init_payload, headers=post_headers)
+                if init_resp.status_code not in (200, 202):
+                    init_resp.raise_for_status()
+
+                notif_payload = {
+                    "jsonrpc": "2.0",
+                    "method": "notifications/initialized",
+                    "params": {},
+                }
+                notif_resp = await client.post(messages_url, json=notif_payload, headers=post_headers)
+                if notif_resp.status_code not in (200, 202, 204):
+                    notif_resp.raise_for_status()
+
+                req_id = uuid4().hex
+                target_payload = {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "method": method,
+                    "params": params or {},
+                }
+                target_resp = await client.post(messages_url, json=target_payload, headers=post_headers)
+                if target_resp.status_code not in (200, 202):
+                    target_resp.raise_for_status()
+
+                if target_resp.status_code == 200 and target_resp.content:
+                    data = self._parse_json_or_sse_response(target_resp)
+                    if isinstance(data, dict) and (
+                        str(data.get("id")) == str(req_id) or "result" in data or "error" in data
+                    ):
+                        if "error" in data and data["error"] is not None:
+                            raise RuntimeError(f"MCP error: {data['error']}")
+                        return data.get("result", {})
+
+                async def _wait_for_result() -> Any:
+                    async for raw_line in line_iter:
+                        line = raw_line.strip()
+                        if not line.startswith("data:"):
+                            continue
+                        data_str = line[len("data:") :].strip()
+                        if not data_str:
+                            continue
+                        try:
+                            parsed = json.loads(data_str)
+                        except ValueError:
+                            continue
+                        if isinstance(parsed, dict) and str(parsed.get("id")) == str(req_id):
+                            if "error" in parsed and parsed["error"] is not None:
+                                raise RuntimeError(f"MCP error: {parsed['error']}")
+                            return parsed.get("result", {})
+                    raise RuntimeError("MCP SSE stream closed before receiving RPC response.")
+
+                return await asyncio.wait_for(_wait_for_result(), timeout=self._timeout)
         finally:
             if owns_client:
                 await client.aclose()

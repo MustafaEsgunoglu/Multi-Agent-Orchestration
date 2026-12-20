@@ -45,6 +45,7 @@ class _FakeAsyncSession:
         self.connections: list[OAuthConnection] = list(connections or [])
         self.servers: list[McpServer] = list(servers or [])
         self.flushed = False
+        self.committed = False
         self.deleted: list[Any] = []
         self.tenant_context_set: UUID | None = None
 
@@ -134,6 +135,9 @@ class _FakeAsyncSession:
 
     async def flush(self) -> None:
         self.flushed = True
+
+    async def commit(self) -> None:
+        self.committed = True
 
     async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> Any:
         sql_text = str(statement).lower()
@@ -607,11 +611,72 @@ async def test_refresh_without_refresh_token_returns_400_and_failure_returns_red
                 f"/api/v1/integrations/oauth-connections/{conn_fail.id}/refresh"
             )
             assert r2.status_code == 502
+            assert fake_db.committed is True
+            assert conn_fail.status == "expired"
+            assert conn_fail.last_error is not None
+            assert "[REDACTED]" in conn_fail.last_error
+            assert "secret-old-rt" not in conn_fail.last_error
+            assert "secret-old-at" not in conn_fail.last_error
             assert "secret-old-rt" not in r2.text
             assert "secret-old-at" not in r2.text
             assert "[REDACTED]" in r2.text
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_callback_provider_error_persists_redacted_error_and_redirects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx = _make_ctx()
+    conn = _make_connection(tenant_id=ctx.tenant_id, workspace_id=ctx.workspace_id)
+    fake_db = _CallbackFakeSession(connections=[conn])
+    verifier, _ = generate_pkce_pair()
+    settings = get_settings()
+    return_to = f"{settings.oauth_frontend_return_url.rstrip('/')}/studio?tab=tools"
+
+    state = create_oauth_state_token(
+        connection_id=conn.id,
+        tenant_id=ctx.tenant_id,
+        workspace_id=ctx.workspace_id,
+        code_verifier=verifier,
+        return_to=return_to,
+    )
+
+    monkeypatch.setattr(
+        oauth_api,
+        "get_session_factory",
+        lambda: lambda: _FakeSessionContextManager(fake_db),
+    )
+
+    sensitive_description = f"User denied access (debug verifier={verifier})"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get(
+            "/api/v1/integrations/oauth/callback",
+            params={
+                "state": state,
+                "error": "access_denied",
+                "error_description": sensitive_description,
+            },
+            follow_redirects=False,
+        )
+
+    assert resp.status_code == 302
+    assert fake_db.tenant_context_set == ctx.tenant_id
+    assert conn.status == "error"
+    assert conn.last_error is not None
+    assert "[REDACTED]" in conn.last_error
+    assert verifier not in conn.last_error
+
+    location = resp.headers["location"]
+    parsed = urlsplit(location)
+    qs = parse_qs(parsed.query)
+    assert qs["tab"] == ["tools"]
+    assert qs["oauth_status"] == ["error"]
+    assert qs["connection_id"] == [str(conn.id)]
+    assert "error_description" not in qs
+    assert "access_denied" not in location
+    assert verifier not in location
 
 
 @pytest.mark.asyncio

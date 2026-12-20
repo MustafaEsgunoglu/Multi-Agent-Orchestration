@@ -535,7 +535,7 @@ async def manual_refresh_oauth_connection(
         redacted = _redact_secrets(str(exc), [old_access_token, refresh_token])[:500]
         conn.status = "expired"
         conn.last_error = redacted
-        await db.flush()
+        await db.commit()
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to refresh OAuth token: {redacted}",

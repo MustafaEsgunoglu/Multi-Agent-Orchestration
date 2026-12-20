@@ -30,6 +30,15 @@ class McpServerCreateRequest(BaseModel):
     auth_headers: dict[str, str] | None = None
 
 
+class McpServerUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    transport: Literal["sse", "stdio"] | None = None
+    endpoint_or_command: str | None = Field(default=None, min_length=1, max_length=1000)
+    auth_headers: dict[str, str] | None = None
+    clear_auth_headers: bool = False
+    is_active: bool | None = None
+
+
 class McpServerResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -96,6 +105,47 @@ async def list_mcp_servers(
         item.has_auth_headers = s.encrypted_auth_headers is not None
         results.append(item)
     return results
+
+
+@router.patch("/mcp-servers/{server_id}", response_model=McpServerResponse)
+async def update_mcp_server(
+    server_id: UUID,
+    payload: McpServerUpdateRequest,
+    ctx: TenantContext = Depends(get_current_tenant_context),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> McpServerResponse:
+    server = await db.scalar(
+        select(McpServer).where(
+            McpServer.id == server_id,
+            McpServer.tenant_id == ctx.tenant_id,
+            McpServer.workspace_id == ctx.workspace_id,
+        )
+    )
+    if server is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="MCP server not found.")
+
+    if payload.name is not None:
+        server.name = payload.name
+    if payload.transport is not None:
+        server.transport = payload.transport
+    if payload.endpoint_or_command is not None:
+        server.endpoint_or_command = payload.endpoint_or_command
+    if payload.is_active is not None:
+        server.is_active = payload.is_active
+
+    if payload.clear_auth_headers:
+        server.encrypted_auth_headers = None
+    elif payload.auth_headers is not None:
+        server.encrypted_auth_headers = (
+            encrypt_secret(json.dumps(payload.auth_headers), aad=str(ctx.tenant_id))
+            if payload.auth_headers
+            else None
+        )
+
+    await db.flush()
+    resp = McpServerResponse.model_validate(server)
+    resp.has_auth_headers = server.encrypted_auth_headers is not None
+    return resp
 
 
 @router.delete("/mcp-servers/{server_id}", status_code=status.HTTP_204_NO_CONTENT)

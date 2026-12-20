@@ -162,8 +162,12 @@ async def list_mcp_server_tools(
 
 
 @router.post("/openapi/preview-tools")
-async def preview_openapi_tools(payload: OpenApiImportRequest) -> dict[str, Any]:
+async def preview_openapi_tools(
+    payload: OpenApiImportRequest,
+    ctx: TenantContext = Depends(get_current_tenant_context),
+) -> dict[str, Any]:
     """Statelessly convert an OpenAPI/Swagger spec into DynamicToolSpec definitions."""
+    _ = ctx
     if payload.spec is None and not payload.spec_url:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -185,7 +189,11 @@ async def preview_openapi_tools(payload: OpenApiImportRequest) -> dict[str, Any]
             ) from None
         resolved_base = payload.base_url or derived_base_url
     else:
-        assert payload.spec is not None
+        if payload.spec is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Provide either 'spec' or 'spec_url'.",
+            )
         spec = payload.spec
         resolved_base = payload.base_url
 

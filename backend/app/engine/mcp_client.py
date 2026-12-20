@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import shlex
 from dataclasses import dataclass, field
@@ -11,6 +12,8 @@ from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
 import httpx
+
+from app.core.config import get_settings
 
 HTTP_METHODS = ("get", "post", "put", "patch", "delete")
 
@@ -32,6 +35,24 @@ def validate_http_url(url: str) -> str:
     parts = urlsplit(cleaned)
     if parts.scheme not in ("http", "https") or not parts.netloc:
         raise ValueError(f"Unsupported or invalid URL: {url!r}")
+    if get_settings().app_env not in ("development", "test"):
+        hostname = (parts.hostname or "").lower()
+        if hostname == "localhost" or hostname.endswith(".localhost"):
+            raise ValueError("URL target host is not allowed outside development/test.")
+        try:
+            ip = ipaddress.ip_address(hostname)
+        except ValueError:
+            pass
+        else:
+            if (
+                ip.is_loopback
+                or ip.is_private
+                or ip.is_link_local
+                or ip.is_multicast
+                or ip.is_reserved
+                or ip.is_unspecified
+            ):
+                raise ValueError("URL target host is not allowed outside development/test.")
     return cleaned
 
 
@@ -332,6 +353,13 @@ class MCPClient:
 
                 raw_endpoint = await asyncio.wait_for(_read_endpoint(), timeout=self._timeout)
                 messages_url = validate_http_url(urljoin(self.endpoint_or_command, raw_endpoint))
+                base_parts = urlsplit(self.endpoint_or_command)
+                msg_parts = urlsplit(messages_url)
+                if (msg_parts.scheme.lower(), msg_parts.netloc.lower()) != (
+                    base_parts.scheme.lower(),
+                    base_parts.netloc.lower(),
+                ):
+                    raise ValueError("MCP SSE endpoint URL must share the same origin.")
 
                 init_payload = {
                     "jsonrpc": "2.0",

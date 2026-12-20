@@ -210,6 +210,7 @@ async def test_list_mcp_server_tools_returns_404_when_missing_or_inactive() -> N
 
 @pytest.mark.asyncio
 async def test_preview_openapi_tools_with_spec_url_uses_derived_base_url() -> None:
+    ctx = _make_ctx()
     fake_spec = {
         "openapi": "3.0.0",
         "info": {"title": "Petstore", "version": "1.0.0"},
@@ -224,18 +225,22 @@ async def test_preview_openapi_tools_with_spec_url_uses_derived_base_url() -> No
         },
     }
 
-    with patch.object(
-        mcp_api,
-        "fetch_openapi_spec",
-        new=AsyncMock(return_value=(fake_spec, "https://api.petstore.example/v1")),
-    ) as mock_fetch:
-        async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
-        ) as client:
-            resp = await client.post(
-                "/api/v1/integrations/openapi/preview-tools",
-                json={"spec_url": "https://api.petstore.example/openapi.json"},
-            )
+    app.dependency_overrides[get_current_tenant_context] = lambda: ctx
+    try:
+        with patch.object(
+            mcp_api,
+            "fetch_openapi_spec",
+            new=AsyncMock(return_value=(fake_spec, "https://api.petstore.example/v1")),
+        ) as mock_fetch:
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                resp = await client.post(
+                    "/api/v1/integrations/openapi/preview-tools",
+                    json={"spec_url": "https://api.petstore.example/openapi.json"},
+                )
+    finally:
+        app.dependency_overrides.clear()
 
     assert resp.status_code == 200
     mock_fetch.assert_awaited_once_with("https://api.petstore.example/openapi.json")
@@ -247,12 +252,30 @@ async def test_preview_openapi_tools_with_spec_url_uses_derived_base_url() -> No
 
 @pytest.mark.asyncio
 async def test_preview_openapi_tools_requires_spec_or_spec_url() -> None:
+    ctx = _make_ctx()
+    app.dependency_overrides[get_current_tenant_context] = lambda: ctx
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            resp = await client.post("/api/v1/integrations/openapi/preview-tools", json={})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_preview_openapi_tools_requires_auth() -> None:
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        resp = await client.post("/api/v1/integrations/openapi/preview-tools", json={})
+        resp = await client.post(
+            "/api/v1/integrations/openapi/preview-tools",
+            json={"spec_url": "https://api.petstore.example/openapi.json"},
+        )
 
-    assert resp.status_code == 422
+    assert resp.status_code == 401
 
 
 @pytest.mark.asyncio

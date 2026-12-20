@@ -209,12 +209,15 @@ def build_agent_node(
         if len(messages) == 1:
             messages.append({"role": "user", "content": state.get("last_output", "")})
 
+        provider = runtime.agent_tool_provider
         openai_tools: list[dict[str, Any]] = []
-        if node.data.mcp_server_ids and runtime.agent_tool_provider is not None:
-            specs = await runtime.agent_tool_provider.list_tools(
+        allowed_tool_names: set[str] = set()
+        if node.data.mcp_server_ids and provider is not None:
+            specs = await provider.list_tools(
                 list(node.data.mcp_server_ids),
                 list(node.data.tool_ids) or None,
             )
+            allowed_tool_names = {s.name for s in specs}
             openai_tools = [dynamic_tool_to_openai_schema(s) for s in specs]
 
         prompt_tokens = 0
@@ -227,7 +230,7 @@ def build_agent_node(
 
         base_cost = float(state.get("total_cost_usd", 0.0))
 
-        if not openai_tools:
+        if not openai_tools or provider is None:
             result = await runtime.llm_client.acomplete(
                 provider=node.data.provider,
                 model=node.data.model,
@@ -284,13 +287,16 @@ def build_agent_node(
                     }
                 )
                 for tc in result.tool_calls:
-                    executed_tool_names.append(tc.name)
-                    try:
-                        tool_res = await runtime.agent_tool_provider.call_tool(
-                            tc.name, tc.arguments
-                        )
-                    except Exception as exc:  # noqa: BLE001 — return tool error to LLM for recovery
-                        tool_res = {"error": str(exc)}
+                    if tc.name not in allowed_tool_names:
+                        tool_res: dict[str, Any] = {
+                            "error": f"Tool '{tc.name}' is not allowed for this agent."
+                        }
+                    else:
+                        executed_tool_names.append(tc.name)
+                        try:
+                            tool_res = await provider.call_tool(tc.name, tc.arguments)
+                        except Exception as exc:  # noqa: BLE001 — return tool error to LLM for recovery
+                            tool_res = {"error": str(exc)}
                     messages.append(
                         {
                             "role": "tool",
@@ -524,6 +530,8 @@ def build_tool_node(
         rag_chunks_retrieved = 0
         if runtime.tool_executor is not None:
             tool_result = await runtime.tool_executor(node, state)
+            if node.data.tool_kind == "rag" and isinstance(tool_result, dict):
+                rag_chunks_retrieved = int(tool_result.get("chunk_count", 0) or 0)
         elif node.data.tool_kind == "rag" and runtime.rag_retriever is not None:
             query = str(
                 node.data.static_params.get("query")

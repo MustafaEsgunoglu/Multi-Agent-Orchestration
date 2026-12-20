@@ -10,9 +10,9 @@ import pytest
 
 from app.engine.llm import LLMCallResult, LLMToolCall
 from app.engine.mcp_client import DynamicToolSpec
-from app.engine.nodes import ExecutionRuntime, build_agent_node
+from app.engine.nodes import ExecutionRuntime, build_agent_node, build_tool_node
 from app.engine.state import CostLimitExceededError
-from app.schemas.workflow import AgentNode
+from app.schemas.workflow import AgentNode, ToolNode
 
 
 class SequencedToolLLM:
@@ -414,3 +414,88 @@ async def test_agent_node_backward_compat_server_ids_without_provider() -> None:
     assert result["last_output"] == "No provider bound"
     assert result["step_metrics"][0]["tool_calls_count"] == 0
     assert result["step_metrics"][0]["tool_names"] == []
+
+
+@pytest.mark.asyncio
+async def test_agent_node_blocks_disallowed_tool_call() -> None:
+    server_id = uuid4()
+    llm = SequencedToolLLM(
+        [
+            LLMCallResult(
+                content="",
+                model="deepseek/deepseek-chat",
+                prompt_tokens=60,
+                completion_tokens=15,
+                total_tokens=75,
+                estimated_cost_usd=0.001,
+                tool_calls=(
+                    LLMToolCall(
+                        id="call_blocked",
+                        name="delete_database",
+                        arguments={"confirm": True},
+                    ),
+                ),
+            ),
+            LLMCallResult(
+                content="I am not allowed to call delete_database.",
+                model="deepseek/deepseek-chat",
+                prompt_tokens=90,
+                completion_tokens=15,
+                total_tokens=105,
+                estimated_cost_usd=0.001,
+            ),
+        ]
+    )
+    provider = FakeAgentToolProvider(specs=[_crm_tool_spec()])
+    runtime = ExecutionRuntime(
+        tenant_id=uuid4(),
+        workspace_id=uuid4(),
+        llm_client=llm,
+        agent_tool_provider=provider,
+    )
+
+    execute = build_agent_node(_agent_node([server_id]), runtime)
+    result = await execute(_initial_state("Delete the database"))
+
+    assert provider.tool_calls == []
+    tool_msg = llm.calls[1]["messages"][-1]
+    assert tool_msg["role"] == "tool"
+    assert tool_msg["tool_call_id"] == "call_blocked"
+    assert json.loads(tool_msg["content"]) == {
+        "error": "Tool 'delete_database' is not allowed for this agent."
+    }
+    assert result["last_output"] == "I am not allowed to call delete_database."
+    assert result["step_metrics"][0]["tool_calls_count"] == 0
+    assert result["step_metrics"][0]["tool_names"] == []
+
+
+@pytest.mark.asyncio
+async def test_build_tool_node_records_rag_chunks_retrieved_with_tool_executor() -> None:
+    node = ToolNode(
+        id="tool_rag_1",
+        type="tool",
+        position={"x": 0, "y": 0},
+        data={
+            "label": "Search KB",
+            "tool_kind": "rag",
+            "rag_top_k": 4,
+        },
+    )
+
+    async def fake_tool_executor(_node: ToolNode, _state: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "tool_kind": "rag",
+            "chunk_count": 3,
+            "output": "matched snippets",
+        }
+
+    runtime = ExecutionRuntime(
+        tenant_id=uuid4(),
+        workspace_id=uuid4(),
+        tool_executor=fake_tool_executor,
+    )
+
+    execute = build_tool_node(node, runtime)
+    result = await execute(_initial_state("query"))
+
+    assert result["step_metrics"][0]["rag_chunks_retrieved"] == 3

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 
+from uuid import uuid4
+
 import httpx
 import pymupdf
 import pytest
 
+from app.core.tenant import TenantContext, get_current_tenant_context
 from app.engine.copilot import generate_workflow_from_prompt
 from app.engine.llm import LLMCallResult
 from app.engine.mcp_client import MCPClient, invoke_openapi_tool, parse_openapi_spec
@@ -194,18 +197,28 @@ async def test_openapi_preview_endpoint_and_celery_registration() -> None:
     assert "orchestrator.ingest_document" in celery_app.tasks
     assert "orchestrator.execute_workflow_async" in celery_app.tasks
 
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=fastapi_app), base_url="http://test"
-    ) as client:
-        resp = await client.post(
-            "/api/v1/integrations/openapi/preview-tools",
-            json={
-                "spec": {
-                    "openapi": "3.0.0",
-                    "paths": {"/ping": {"get": {"operationId": "pingHealth"}}},
-                }
-            },
-        )
+    ctx = TenantContext(
+        user_id=uuid4(),
+        tenant_id=uuid4(),
+        workspace_id=uuid4(),
+        role="owner",
+    )
+    fastapi_app.dependency_overrides[get_current_tenant_context] = lambda: ctx
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=fastapi_app), base_url="http://test"
+        ) as client:
+            resp = await client.post(
+                "/api/v1/integrations/openapi/preview-tools",
+                json={
+                    "spec": {
+                        "openapi": "3.0.0",
+                        "paths": {"/ping": {"get": {"operationId": "pingHealth"}}},
+                    }
+                },
+            )
+    finally:
+        fastapi_app.dependency_overrides.clear()
     assert resp.status_code == 200
     assert resp.json()["tool_count"] == 1
     assert resp.json()["tools"][0]["name"] == "pingHealth"

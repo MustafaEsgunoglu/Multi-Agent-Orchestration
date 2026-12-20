@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import encrypt_secret
+from app.core.oauth import resolve_valid_oauth_access_token
 from app.core.tenant import TenantContext, get_current_tenant_context
 from app.db.models import McpServer, OAuthConnection
 from app.db.rls import get_tenant_db
@@ -23,7 +24,12 @@ from app.engine.mcp_client import (
     parse_openapi_spec,
     validate_stdio_command,
 )
-from app.engine.tool_runtime import _decrypt_auth_headers, _load_active_mcp_server
+from app.engine.tool_runtime import (
+    _extract_header_secrets,
+    _load_active_mcp_server,
+    _redact_secrets_in_text,
+    _resolve_mcp_auth_headers,
+)
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 
@@ -255,7 +261,26 @@ async def list_mcp_server_tools(
             detail="Active MCP server not found.",
         ) from None
 
-    headers = _decrypt_auth_headers(server, ctx.tenant_id)
+    async def _oauth_token_resolver(conn_id: UUID) -> str:
+        return await resolve_valid_oauth_access_token(
+            db, ctx.tenant_id, ctx.workspace_id, conn_id
+        )
+
+    try:
+        headers = await _resolve_mcp_auth_headers(
+            server,
+            ctx.tenant_id,
+            _oauth_token_resolver,
+        )
+    except (ValueError, RuntimeError) as exc:
+        if server.oauth_connection_id is not None:
+            await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to resolve MCP authentication credentials: {exc}",
+        ) from None
+
+    secret_values = _extract_header_secrets(headers)
     client = MCPClient(
         transport=server.transport,  # type: ignore[arg-type]
         endpoint_or_command=server.endpoint_or_command,
@@ -264,9 +289,10 @@ async def list_mcp_server_tools(
     try:
         tools = await client.list_tools()
     except Exception as exc:
+        redacted = _redact_secrets_in_text(str(exc), secret_values)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Failed to list tools from MCP server: {exc}",
+            detail=f"Failed to list tools from MCP server: {redacted}",
         ) from None
 
     return {

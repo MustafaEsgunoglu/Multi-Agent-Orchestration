@@ -15,6 +15,7 @@ from httpx import ASGITransport, AsyncClient
 os.environ.setdefault("MASTER_ENCRYPTION_KEY", "01" * 32)
 os.environ.setdefault("JWT_SECRET_KEY", "test-jwt-secret-key-at-least-32-chars!!")
 
+from app.api.v1 import mcp as mcp_api
 from app.api.v1 import oauth as oauth_api
 from app.core.config import get_settings
 from app.core.crypto import decrypt_secret, encrypt_secret
@@ -757,5 +758,95 @@ async def test_mcp_server_create_and_update_validate_oauth_connection_id() -> No
             )
             assert reattach_patch.status_code == 200
             assert reattach_patch.json()["oauth_connection_id"] == str(valid_conn.id)
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_list_mcp_server_tools_resolves_oauth_token_and_redacts_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx = _make_ctx()
+    oauth_token = "live-mcp-oauth-secret-999"
+    conn = _make_connection(
+        tenant_id=ctx.tenant_id,
+        workspace_id=ctx.workspace_id,
+        access_token=oauth_token,
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
+        status="connected",
+    )
+    server = McpServer(
+        id=uuid4(),
+        tenant_id=ctx.tenant_id,
+        workspace_id=ctx.workspace_id,
+        name="OAuth MCP Server",
+        transport="sse",
+        endpoint_or_command="https://mcp.example.com/sse",
+        encrypted_auth_headers=None,
+        oauth_connection_id=conn.id,
+        is_active=True,
+        created_at=datetime.now(UTC),
+    )
+    fake_db = _FakeAsyncSession(connections=[conn], servers=[server])
+    captured_headers: list[dict[str, str] | None] = []
+    should_fail = False
+
+    class _FakeTool:
+        name = "list_repos"
+        description = "List GitHub repositories"
+        parameters_schema = {"type": "object", "properties": {}}
+        metadata = {}
+
+    class _FakeMCPClient:
+        def __init__(
+            self,
+            *,
+            transport: str,
+            endpoint_or_command: str,
+            auth_headers: dict[str, str] | None = None,
+        ) -> None:
+            _ = (transport, endpoint_or_command)
+            captured_headers.append(auth_headers)
+
+        async def list_tools(self) -> list[Any]:
+            if should_fail:
+                raise RuntimeError(
+                    f"Upstream 401 rejected header Authorization: Bearer {oauth_token}"
+                )
+            return [_FakeTool()]
+
+    async def _fake_load_server(db: Any, tenant_id: UUID, workspace_id: UUID, server_id: UUID) -> McpServer:
+        _ = (db, tenant_id, workspace_id, server_id)
+        return server
+
+    async def _fake_resolve_token(db: Any, tenant_id: UUID, workspace_id: UUID, conn_id: UUID) -> str:
+        assert db is fake_db
+        assert tenant_id == ctx.tenant_id
+        assert workspace_id == ctx.workspace_id
+        assert conn_id == conn.id
+        return oauth_token
+
+    monkeypatch.setattr(mcp_api, "_load_active_mcp_server", _fake_load_server)
+    monkeypatch.setattr(mcp_api, "resolve_valid_oauth_access_token", _fake_resolve_token)
+    monkeypatch.setattr(mcp_api, "MCPClient", _FakeMCPClient)
+
+    _override_deps(ctx, fake_db)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # Success path injects Bearer <token>
+            ok_resp = await client.get(f"/api/v1/integrations/mcp-servers/{server.id}/tools")
+            assert ok_resp.status_code == 200
+            body = ok_resp.json()
+            assert body["tool_count"] == 1
+            assert body["tools"][0]["name"] == "list_repos"
+            assert captured_headers[-1] == {"Authorization": f"Bearer {oauth_token}"}
+            assert oauth_token not in ok_resp.text
+
+            # Failure path redacts OAuth token in 502 detail
+            should_fail = True
+            fail_resp = await client.get(f"/api/v1/integrations/mcp-servers/{server.id}/tools")
+            assert fail_resp.status_code == 502
+            assert oauth_token not in fail_resp.text
+            assert "[REDACTED]" in fail_resp.text
     finally:
         app.dependency_overrides.clear()

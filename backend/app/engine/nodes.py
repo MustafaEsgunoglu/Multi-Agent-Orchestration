@@ -117,12 +117,62 @@ def _evaluate_simple_expression(expression: str, state: WorkflowState) -> bool:
 def build_start_node(node: StartNode) -> Callable[[WorkflowState], Awaitable[dict[str, Any]]]:
     async def execute(state: WorkflowState) -> dict[str, Any]:
         started = time.perf_counter()
-        prompt = _extract_initial_prompt(state.get("input", {}))
+        input_payload = state.get("input", {})
+        prompt = _extract_initial_prompt(input_payload)
+        raw_attachments = input_payload.get("attachments")
+        attachments = (
+            [a for a in raw_attachments if isinstance(a, dict)]
+            if isinstance(raw_attachments, list)
+            else []
+        )
+
+        doc_blocks: list[str] = []
+        image_urls: list[str] = []
+        for att in attachments:
+            kind = att.get("kind")
+            if kind == "document":
+                extracted_text = att.get("extracted_text")
+                if isinstance(extracted_text, str) and extracted_text.strip():
+                    filename = str(att.get("filename") or "document")
+                    page_count = att.get("page_count") or 1
+                    doc_blocks.append(
+                        f"[Attached Document: {filename} ({page_count} page(s))]\n{extracted_text}"
+                    )
+            elif kind == "image":
+                data_url = att.get("data_url")
+                if isinstance(data_url, str) and data_url.strip():
+                    image_urls.append(data_url)
+
+        prompt_parts = [p for p in (prompt, *doc_blocks) if p]
+        effective_prompt = "\n\n".join(prompt_parts)
+
+        if image_urls:
+            user_content: str | list[dict[str, Any]] = [
+                {
+                    "type": "text",
+                    "text": effective_prompt or "Analyze the attached image(s).",
+                },
+                *[
+                    {"type": "image_url", "image_url": {"url": url}}
+                    for url in image_urls
+                ],
+            ]
+            messages: list[dict[str, Any]] = [
+                {"role": "user", "content": user_content, "node_id": node.id}
+            ]
+        elif effective_prompt:
+            messages = [
+                {"role": "user", "content": effective_prompt, "node_id": node.id}
+            ]
+        else:
+            messages = []
+
         latency_ms = int((time.perf_counter() - started) * 1000)
         return {
-            "last_output": prompt,
-            "context": {**state.get("context", {}), node.id: prompt},
-            "messages": [{"role": "user", "content": prompt, "node_id": node.id}] if prompt else [],
+            "attachments": attachments,
+            "last_output": effective_prompt,
+            "context": {**state.get("context", {}), node.id: effective_prompt},
+            "messages": messages,
             "step_metrics": [
                 {
                     "node_id": node.id,
@@ -144,12 +194,16 @@ def build_end_node(node: EndNode) -> Callable[[WorkflowState], Awaitable[dict[st
         started = time.perf_counter()
         context = state.get("context", {})
         if node.data.output_mapping:
-            final_output = {
+            final_output: dict[str, Any] = {
                 out_key: context.get(src_key, state.get("last_output", ""))
                 for out_key, src_key in node.data.output_mapping.items()
             }
         else:
             final_output = {"result": state.get("last_output", "")}
+
+        artifacts = state.get("artifacts")
+        if artifacts:
+            final_output["artifacts"] = artifacts
 
         latency_ms = int((time.perf_counter() - started) * 1000)
         return {
@@ -204,8 +258,12 @@ def build_agent_node(
             {"role": "system", "content": system_prompt}
         ]
         for msg in state.get("messages", []):
-            if msg.get("role") in ("user", "assistant") and msg.get("content"):
-                messages.append({"role": msg["role"], "content": str(msg["content"])})
+            content = msg.get("content")
+            if msg.get("role") in ("user", "assistant") and content:
+                if isinstance(content, (list, str)):
+                    messages.append({"role": msg["role"], "content": content})
+                else:
+                    messages.append({"role": msg["role"], "content": str(content)})
         if len(messages) == 1:
             messages.append({"role": "user", "content": state.get("last_output", "")})
 
@@ -577,7 +635,7 @@ def build_tool_node(
             }
         output_text = str(tool_result.get("output", tool_result))
         latency_ms = int((time.perf_counter() - started) * 1000)
-        return {
+        result_state: dict[str, Any] = {
             "last_output": output_text,
             "context": {**state.get("context", {}), node.id: tool_result},
             "step_metrics": [
@@ -593,6 +651,9 @@ def build_tool_node(
                 }
             ],
         }
+        if isinstance(tool_result, dict) and isinstance(tool_result.get("artifacts"), list) and tool_result["artifacts"]:
+            result_state["artifacts"] = tool_result["artifacts"]
+        return result_state
 
     return execute
 

@@ -83,11 +83,13 @@ class CompiledWorkflow:
     def _build_initial_state(self, input_payload: dict[str, Any]) -> WorkflowState:
         return {
             "input": input_payload,
+            "attachments": [],
             "messages": [],
             "context": dict(self.definition.variables),
             "last_output": "",
             "next_route": None,
             "step_metrics": [],
+            "artifacts": [],
             "total_tokens": 0,
             "total_cost_usd": 0.0,
             "human_decision": None,
@@ -172,16 +174,19 @@ class CompiledWorkflow:
                         continue
                     metrics = update.get("step_metrics") or []
                     latest_metric = metrics[-1] if metrics else {"node_id": node_id}
+                    node_data: dict[str, Any] = {
+                        "thread_id": thread_id,
+                        "node_id": node_id,
+                        "metric": latest_metric,
+                        "last_output": update.get("last_output"),
+                        "total_tokens": update.get("total_tokens"),
+                        "total_cost_usd": update.get("total_cost_usd"),
+                    }
+                    if update.get("artifacts"):
+                        node_data["artifacts"] = update.get("artifacts")
                     yield {
                         "event": "node_completed",
-                        "data": {
-                            "thread_id": thread_id,
-                            "node_id": node_id,
-                            "metric": latest_metric,
-                            "last_output": update.get("last_output"),
-                            "total_tokens": update.get("total_tokens"),
-                            "total_cost_usd": update.get("total_cost_usd"),
-                        },
+                        "data": node_data,
                     }
 
             snapshot = await self.graph.aget_state(self._run_config(thread_id))

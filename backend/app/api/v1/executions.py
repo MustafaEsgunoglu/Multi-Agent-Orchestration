@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
+import re
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -26,11 +30,14 @@ from app.engine.nodes import ExecutionRuntime, RagRetriever
 from app.engine.pool_resolver import resolve_workflow_pool_nodes
 from app.engine.tool_runtime import build_agent_tool_provider, build_tool_executor
 from app.rag.catalog import resolve_embedding_config
+from app.rag.parser import parse_document_bytes
 from app.rag.retriever import RetrievedChunk, hybrid_retrieve_chunks
 from app.schemas.execution import (
     ExecuteWorkflowRequest,
     ExecutionRunResponse,
+    ParseAttachmentRequest,
     ResumeRunRequest,
+    RunAttachmentResponse,
     RunStepResponse,
 )
 from app.schemas.workflow import WorkflowDefinition
@@ -128,6 +135,117 @@ def _build_runtime(db: AsyncSession, ctx: TenantContext) -> ExecutionRuntime:
 
 def _format_sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+
+
+_IMAGE_EXTENSIONS: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+_IMAGE_MIME_TYPES = {"image/png", "image/jpeg", "image/webp"}
+_DOC_EXTENSIONS: dict[str, str] = {
+    ".pdf": "application/pdf",
+    ".txt": "text/plain",
+    ".md": "text/markdown",
+    ".csv": "text/csv",
+    ".json": "application/json",
+}
+_MAX_IMAGE_BYTES = 5 * 1024 * 1024
+_MAX_DOCUMENT_BYTES = 10 * 1024 * 1024
+_MAX_EXTRACTED_CHARS = 60_000
+
+
+@router.post(
+    "/executions/attachments/parse",
+    response_model=RunAttachmentResponse,
+)
+async def parse_execution_attachment(
+    payload: ParseAttachmentRequest,
+) -> RunAttachmentResponse:
+    """Statelessly validate and parse an uploaded image or document attachment."""
+    raw_b64 = payload.content_base64.strip()
+    if raw_b64.startswith("data:") and ";base64," in raw_b64:
+        raw_b64 = raw_b64.split(";base64,", 1)[1]
+    clean_b64 = re.sub(r"\s+", "", raw_b64)
+    if not clean_b64:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Attachment base64 payload is empty.",
+        )
+
+    try:
+        raw_bytes = base64.b64decode(clean_b64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid base64 encoding for attachment.",
+        ) from exc
+
+    ext = Path(payload.filename).suffix.lower()
+    raw_mime = (payload.content_type or "").split(";", 1)[0].strip().lower()
+
+    is_image = ext in _IMAGE_EXTENSIONS or raw_mime in _IMAGE_MIME_TYPES
+    if is_image:
+        if len(raw_bytes) > _MAX_IMAGE_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail="Image attachment exceeds the 5 MB limit.",
+            )
+        mime = _IMAGE_EXTENSIONS.get(ext) or raw_mime
+        if mime == "image/jpg":
+            mime = "image/jpeg"
+        return RunAttachmentResponse(
+            id=str(uuid4()),
+            kind="image",
+            filename=payload.filename,
+            content_type=mime,
+            size_bytes=len(raw_bytes),
+            data_url=f"data:{mime};base64,{clean_b64}",
+            extracted_text=None,
+            page_count=None,
+            truncated=False,
+        )
+
+    is_document = (
+        ext in _DOC_EXTENSIONS
+        or raw_mime == "application/pdf"
+        or raw_mime.startswith("text/")
+        or raw_mime == "application/json"
+    )
+    if is_document:
+        if len(raw_bytes) > _MAX_DOCUMENT_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail="Document attachment exceeds the 10 MB limit.",
+            )
+        parsed = parse_document_bytes(
+            raw_bytes,
+            filename=payload.filename,
+            content_type=payload.content_type,
+        )
+        extracted_text = parsed.text
+        truncated = False
+        if len(extracted_text) > _MAX_EXTRACTED_CHARS:
+            extracted_text = extracted_text[:_MAX_EXTRACTED_CHARS]
+            truncated = True
+        mime = raw_mime or _DOC_EXTENSIONS.get(ext, "application/octet-stream")
+        return RunAttachmentResponse(
+            id=str(uuid4()),
+            kind="document",
+            filename=payload.filename,
+            content_type=mime,
+            size_bytes=len(raw_bytes),
+            data_url=None,
+            extracted_text=extracted_text,
+            page_count=parsed.page_count,
+            truncated=truncated,
+        )
+
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail=f"Unsupported attachment type for '{payload.filename}'.",
+    )
 
 
 @router.post(

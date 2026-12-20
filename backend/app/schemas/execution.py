@@ -14,6 +14,24 @@ class ExecuteWorkflowRequest(BaseModel):
     input: dict[str, Any] = Field(default_factory=dict)
 
 
+class ParseAttachmentRequest(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    content_type: str | None = None
+    content_base64: str = Field(min_length=1)
+
+
+class RunAttachmentResponse(BaseModel):
+    id: str
+    kind: Literal["image", "document"]
+    filename: str
+    content_type: str
+    size_bytes: int
+    data_url: str | None = None
+    extracted_text: str | None = None
+    page_count: int | None = None
+    truncated: bool = False
+
+
 class ResumeRunRequest(BaseModel):
     action: Literal["approve", "reject", "edit"] = "approve"
     edited_output: str | None = None

@@ -195,7 +195,10 @@ async def _execute_workflow_bg(
                 api_key_resolver=resolve_key,
             ),
             agent_tool_provider=build_agent_tool_provider(
-                db, tenant_id, workspace_id
+                db,
+                tenant_id,
+                workspace_id,
+                api_key_resolver=resolve_key,
             ),
         )
         compiled = compile_workflow(workflow.definition, runtime)

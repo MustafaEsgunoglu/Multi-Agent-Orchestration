@@ -128,7 +128,10 @@ def _build_runtime(db: AsyncSession, ctx: TenantContext) -> ExecutionRuntime:
             rag_retriever=rag_retriever,
         ),
         agent_tool_provider=build_agent_tool_provider(
-            db, ctx.tenant_id, ctx.workspace_id
+            db,
+            ctx.tenant_id,
+            ctx.workspace_id,
+            api_key_resolver=api_key_resolver,
         ),
     )
 

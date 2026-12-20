@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import dataclass
 import json
 import re
 from typing import TYPE_CHECKING, Any, cast
@@ -28,9 +29,15 @@ if TYPE_CHECKING:
     from app.engine.nodes import ApiKeyResolver, RagRetriever, ToolExecutor
     from app.engine.state import WorkflowState
     from app.rag.retriever import RetrievedChunk
-    from app.schemas.workflow import ToolNode
+    from app.schemas.workflow import (
+        AgentHttpToolSpec,
+        AgentOpenApiToolBinding,
+        ToolNode,
+    )
 
 _TEMPLATE_TOKEN_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}")
+_PATH_PARAM_RE = re.compile(r"\{([a-zA-Z0-9_]+)\}")
+_MAX_TOOL_NAME_LEN = 64
 
 
 def _extract_initial_prompt(payload: dict[str, Any]) -> str:
@@ -118,25 +125,93 @@ def _decrypt_auth_headers(server: McpServer, tenant_id: UUID) -> dict[str, str] 
     return {str(k): str(v) for k, v in data.items()}
 
 
+async def _resolve_auth_headers(
+    *,
+    auth_api_key_id: UUID | None,
+    auth_header_name: str,
+    auth_scheme: str,
+    api_key_resolver: ApiKeyResolver | None,
+) -> tuple[dict[str, str], str | None]:
+    """Decrypt a referenced API key into an outgoing auth header.
+
+    Returns `(headers, raw_secret)` so callers can redact echoed secrets on errors.
+    """
+    if auth_api_key_id is None or auth_scheme == "none" or api_key_resolver is None:
+        return {}, None
+    secret = await api_key_resolver(auth_api_key_id)
+    if not secret:
+        return {}, None
+    if auth_scheme == "bearer":
+        return {auth_header_name: f"Bearer {secret}"}, secret
+    if auth_scheme == "raw":
+        return {auth_header_name: secret}, secret
+    return {}, None
+
+
 async def _resolve_tool_auth_headers(
     node: ToolNode,
     api_key_resolver: ApiKeyResolver | None,
 ) -> dict[str, str]:
     """Decrypt a ToolNode's referenced API key into an outgoing auth header."""
-    if (
-        node.data.auth_api_key_id is None
-        or node.data.auth_scheme == "none"
-        or api_key_resolver is None
-    ):
-        return {}
-    secret = await api_key_resolver(node.data.auth_api_key_id)
+    headers, _ = await _resolve_auth_headers(
+        auth_api_key_id=node.data.auth_api_key_id,
+        auth_header_name=node.data.auth_header_name,
+        auth_scheme=node.data.auth_scheme,
+        api_key_resolver=api_key_resolver,
+    )
+    return headers
+
+
+def _redact_secret(text: str, secret: str | None) -> str:
+    if secret and secret in text:
+        return text.replace(secret, "[REDACTED]")
+    return text
+
+
+def _redact_value(value: Any, secret: str | None) -> Any:
     if not secret:
-        return {}
-    if node.data.auth_scheme == "bearer":
-        return {node.data.auth_header_name: f"Bearer {secret}"}
-    if node.data.auth_scheme == "raw":
-        return {node.data.auth_header_name: secret}
-    return {}
+        return value
+    if isinstance(value, str):
+        return _redact_secret(value, secret)
+    if isinstance(value, dict):
+        return {k: _redact_value(v, secret) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_value(item, secret) for item in value]
+    return value
+
+
+def _disambiguate_tool_name(
+    raw_name: str,
+    taken: set[str],
+    max_len: int = _MAX_TOOL_NAME_LEN,
+) -> str:
+    base = raw_name[:max_len]
+    if base not in taken:
+        return base
+    idx = 2
+    while True:
+        suffix = f"__{idx}"
+        candidate = f"{raw_name[: max_len - len(suffix)]}{suffix}"
+        if candidate not in taken:
+            return candidate
+        idx += 1
+
+
+@dataclass(frozen=True, slots=True)
+class _McpToolBinding:
+    server: McpServer
+    remote_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class _OpenApiToolBinding:
+    spec_tool: DynamicToolSpec
+    binding: AgentOpenApiToolBinding
+
+
+@dataclass(frozen=True, slots=True)
+class _HttpToolBinding:
+    spec: AgentHttpToolSpec
 
 
 def _find_latest_image_source(state: WorkflowState) -> dict[str, Any] | None:
@@ -405,7 +480,7 @@ def build_tool_executor(
 
 
 class DefaultAgentToolProvider:
-    """Run-scoped tenant-isolated MCP tool discovery and invocation provider for AgentNodes."""
+    """Run-scoped tenant-isolated tool discovery and invocation provider for AgentNodes."""
 
     def __init__(
         self,
@@ -414,13 +489,44 @@ class DefaultAgentToolProvider:
         workspace_id: UUID,
         *,
         http_client: httpx.AsyncClient | None = None,
+        api_key_resolver: ApiKeyResolver | None = None,
     ) -> None:
         self._db = db
         self._tenant_id = tenant_id
         self._workspace_id = workspace_id
         self._http_client = http_client
+        self._api_key_resolver = api_key_resolver
         self._server_tools_cache: dict[UUID, list[DynamicToolSpec]] = {}
-        self._tool_binding_cache: dict[str, McpServer] = {}
+        self._openapi_cache: dict[
+            tuple[str, UUID | None, str, str],
+            tuple[list[DynamicToolSpec], str],
+        ] = {}
+        self._bindings: dict[
+            str, _McpToolBinding | _OpenApiToolBinding | _HttpToolBinding
+        ] = {}
+        self._exposed_names: dict[tuple[Any, ...], str] = {}
+
+    def _register_binding(
+        self,
+        source_key: tuple[Any, ...],
+        raw_spec: DynamicToolSpec,
+        binding: _McpToolBinding | _OpenApiToolBinding | _HttpToolBinding,
+    ) -> DynamicToolSpec:
+        """Register a tool binding with deterministic duplicate-name disambiguation."""
+        exposed = self._exposed_names.get(source_key)
+        if exposed is None:
+            exposed = _disambiguate_tool_name(raw_spec.name, set(self._bindings.keys()))
+            self._exposed_names[source_key] = exposed
+            self._bindings[exposed] = binding
+        if exposed == raw_spec.name:
+            return raw_spec
+        return DynamicToolSpec(
+            name=exposed,
+            description=raw_spec.description,
+            parameters_schema=raw_spec.parameters_schema,
+            source_kind=raw_spec.source_kind,
+            metadata=raw_spec.metadata,
+        )
 
     async def list_tools(
         self,
@@ -430,6 +536,7 @@ class DefaultAgentToolProvider:
         """Discover and cache MCP tools across deduplicated active servers."""
         unique_ids = list(dict.fromkeys(mcp_server_ids))
         collected: list[DynamicToolSpec] = []
+        allowed = set(allowed_tool_names) if allowed_tool_names else None
 
         for server_id in unique_ids:
             if server_id not in self._server_tools_cache:
@@ -449,30 +556,221 @@ class DefaultAgentToolProvider:
                 tools = await client.list_tools()
                 self._server_tools_cache[server_id] = tools
                 for tool in tools:
-                    self._tool_binding_cache[tool.name] = server
+                    self._register_binding(
+                        ("mcp", server_id, tool.name),
+                        tool,
+                        _McpToolBinding(server=server, remote_name=tool.name),
+                    )
 
-            collected.extend(self._server_tools_cache[server_id])
+            for tool in self._server_tools_cache[server_id]:
+                exposed = self._exposed_names[("mcp", server_id, tool.name)]
+                if allowed is not None and tool.name not in allowed and exposed not in allowed:
+                    continue
+                if exposed == tool.name:
+                    collected.append(tool)
+                else:
+                    collected.append(
+                        DynamicToolSpec(
+                            name=exposed,
+                            description=tool.description,
+                            parameters_schema=tool.parameters_schema,
+                            source_kind=tool.source_kind,
+                            metadata=tool.metadata,
+                        )
+                    )
 
-        if allowed_tool_names:
-            allowed = set(allowed_tool_names)
-            return [t for t in collected if t.name in allowed]
+        return collected
+
+    async def list_agent_tools(
+        self,
+        mcp_server_ids: list[UUID],
+        allowed_tool_names: list[str] | None = None,
+        *,
+        openapi_tools: list[AgentOpenApiToolBinding] | None = None,
+        http_tools: list[AgentHttpToolSpec] | None = None,
+    ) -> list[DynamicToolSpec]:
+        """Discover and merge MCP, OpenAPI, and custom HTTP tools with unique names."""
+        collected: list[DynamicToolSpec] = []
+        if mcp_server_ids:
+            collected.extend(
+                await self.list_tools(mcp_server_ids, allowed_tool_names)
+            )
+
+        for binding in openapi_tools or []:
+            cache_key = (
+                binding.spec_url,
+                binding.auth_api_key_id,
+                binding.auth_header_name,
+                binding.auth_scheme,
+            )
+            cached = self._openapi_cache.get(cache_key)
+            if cached is None:
+                auth_headers, raw_secret = await _resolve_auth_headers(
+                    auth_api_key_id=binding.auth_api_key_id,
+                    auth_header_name=binding.auth_header_name,
+                    auth_scheme=binding.auth_scheme,
+                    api_key_resolver=self._api_key_resolver,
+                )
+                try:
+                    spec, base_url = await fetch_openapi_spec(
+                        binding.spec_url,
+                        auth_headers=auth_headers,
+                        http_client=self._http_client,
+                    )
+                except Exception as exc:
+                    raise RuntimeError(
+                        _redact_secret(str(exc), raw_secret)
+                    ) from None
+                tools = parse_openapi_spec(spec, base_url=base_url)
+                self._openapi_cache[cache_key] = (tools, base_url)
+            else:
+                tools, _base_url = cached
+
+            allowed_ops = set(binding.allowed_operations) if binding.allowed_operations else None
+            for op in tools:
+                if allowed_ops is not None and op.name not in allowed_ops:
+                    continue
+                exposed_spec = self._register_binding(
+                    ("openapi", cache_key, op.name),
+                    op,
+                    _OpenApiToolBinding(spec_tool=op, binding=binding),
+                )
+                collected.append(exposed_spec)
+
+        for http_spec in http_tools or []:
+            source_key = (
+                "http",
+                http_spec.name,
+                http_spec.method.upper(),
+                http_spec.url,
+                http_spec.auth_api_key_id,
+                http_spec.auth_header_name,
+                http_spec.auth_scheme,
+            )
+            raw_spec = DynamicToolSpec(
+                name=http_spec.name,
+                description=http_spec.description,
+                parameters_schema=dict(
+                    http_spec.parameters_schema
+                    or {"type": "object", "properties": {}}
+                ),
+                source_kind="openapi",
+                metadata={
+                    "transport": "http",
+                    "method": http_spec.method.upper(),
+                    "url": http_spec.url,
+                },
+            )
+            exposed_spec = self._register_binding(
+                source_key,
+                raw_spec,
+                _HttpToolBinding(spec=http_spec),
+            )
+            collected.append(exposed_spec)
 
         return collected
 
     async def call_tool(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        """Invoke a discovered MCP tool on its bound active server with freshly decrypted headers."""
-        server = self._tool_binding_cache.get(tool_name)
-        if server is None:
+        """Invoke a discovered MCP, OpenAPI, or custom HTTP tool with freshly decrypted auth."""
+        binding = self._bindings.get(tool_name)
+        if binding is None:
             raise ValueError(f"Tool '{tool_name}' is not bound to any active MCP server.")
 
-        headers = _decrypt_auth_headers(server, self._tenant_id)
-        client = MCPClient(
-            transport=cast(Any, server.transport),
-            endpoint_or_command=server.endpoint_or_command,
-            auth_headers=headers,
-            http_client=self._http_client,
+        if isinstance(binding, _McpToolBinding):
+            headers = _decrypt_auth_headers(binding.server, self._tenant_id)
+            client = MCPClient(
+                transport=cast(Any, binding.server.transport),
+                endpoint_or_command=binding.server.endpoint_or_command,
+                auth_headers=headers,
+                http_client=self._http_client,
+            )
+            return await client.call_tool(binding.remote_name, arguments)
+
+        if isinstance(binding, _OpenApiToolBinding):
+            auth_headers, raw_secret = await _resolve_auth_headers(
+                auth_api_key_id=binding.binding.auth_api_key_id,
+                auth_header_name=binding.binding.auth_header_name,
+                auth_scheme=binding.binding.auth_scheme,
+                api_key_resolver=self._api_key_resolver,
+            )
+            try:
+                res = await invoke_openapi_tool(
+                    binding.spec_tool,
+                    arguments,
+                    auth_headers=auth_headers,
+                    http_client=self._http_client,
+                )
+            except Exception as exc:
+                if raw_secret and raw_secret in str(exc):
+                    raise RuntimeError(_redact_secret(str(exc), raw_secret)) from None
+                raise
+            if not res.get("ok") and raw_secret:
+                res["output"] = _redact_value(res.get("output"), raw_secret)
+            return res
+
+        # Custom HTTP tool
+        spec = binding.spec
+        url = validate_http_url(spec.url)
+        remaining = dict(arguments or {})
+        placeholders = _PATH_PARAM_RE.findall(url)
+        for p_name in placeholders:
+            if p_name not in remaining:
+                raise ValueError(f"Missing required path parameter '{p_name}'.")
+            url = url.replace(f"{{{p_name}}}", str(remaining.pop(p_name)))
+        url = validate_http_url(url)
+
+        method = spec.method.upper()
+        if method in ("GET", "DELETE"):
+            query_params: dict[str, Any] | None = remaining or None
+            json_body: dict[str, Any] | None = None
+        else:
+            query_params = None
+            json_body = remaining or None
+
+        headers = {str(k): str(v) for k, v in spec.headers.items()}
+        auth_headers, raw_secret = await _resolve_auth_headers(
+            auth_api_key_id=spec.auth_api_key_id,
+            auth_header_name=spec.auth_header_name,
+            auth_scheme=spec.auth_scheme,
+            api_key_resolver=self._api_key_resolver,
         )
-        return await client.call_tool(tool_name, arguments)
+        if auth_headers:
+            auth_keys_lower = {k.lower() for k in auth_headers}
+            headers = {
+                k: v for k, v in headers.items() if k.lower() not in auth_keys_lower
+            }
+            headers.update(auth_headers)
+
+        owns_client = self._http_client is None
+        client = self._http_client or httpx.AsyncClient(timeout=30.0)
+        try:
+            response = await client.request(
+                method=method,
+                url=url,
+                params=query_params,
+                headers=headers,
+                json=json_body,
+            )
+            content_type = response.headers.get("content-type", "")
+            body: Any = (
+                response.json()
+                if "application/json" in content_type.lower() and response.content
+                else response.text
+            )
+            if not response.is_success and raw_secret:
+                body = _redact_value(body, raw_secret)
+            return {
+                "status_code": response.status_code,
+                "ok": response.is_success,
+                "output": body,
+            }
+        except Exception as exc:
+            if raw_secret and raw_secret in str(exc):
+                raise RuntimeError(_redact_secret(str(exc), raw_secret)) from None
+            raise
+        finally:
+            if owns_client:
+                await client.aclose()
 
 
 def build_agent_tool_provider(
@@ -481,6 +779,7 @@ def build_agent_tool_provider(
     workspace_id: UUID,
     *,
     http_client: httpx.AsyncClient | None = None,
+    api_key_resolver: ApiKeyResolver | None = None,
 ) -> DefaultAgentToolProvider:
     """Factory creating a run-scoped DefaultAgentToolProvider."""
     return DefaultAgentToolProvider(
@@ -488,4 +787,5 @@ def build_agent_tool_provider(
         tenant_id,
         workspace_id,
         http_client=http_client,
+        api_key_resolver=api_key_resolver,
     )

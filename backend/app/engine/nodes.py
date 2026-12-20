@@ -270,7 +270,21 @@ def build_agent_node(
         provider = runtime.agent_tool_provider
         openai_tools: list[dict[str, Any]] = []
         allowed_tool_names: set[str] = set()
-        if node.data.mcp_server_ids and provider is not None:
+        has_api_tools = bool(node.data.openapi_tools or node.data.http_tools)
+        if has_api_tools and provider is not None:
+            if not hasattr(provider, "list_agent_tools"):
+                raise ValueError(
+                    "Configured agent_tool_provider does not support OpenAPI/HTTP tools."
+                )
+            specs = await provider.list_agent_tools(
+                list(node.data.mcp_server_ids),
+                list(node.data.tool_ids) or None,
+                openapi_tools=list(node.data.openapi_tools),
+                http_tools=list(node.data.http_tools),
+            )
+            allowed_tool_names = {s.name for s in specs}
+            openai_tools = [dynamic_tool_to_openai_schema(s) for s in specs]
+        elif node.data.mcp_server_ids and provider is not None:
             specs = await provider.list_tools(
                 list(node.data.mcp_server_ids),
                 list(node.data.tool_ids) or None,

@@ -55,6 +55,7 @@ export const SupervisorNodeDataSchema = BaseNodeDataSchema.merge(LLMConfigSchema
 export const AgentOpenApiToolBindingSchema = z.object({
   spec_url: z.string().min(1).max(2000),
   auth_api_key_id: z.string().uuid().nullable().optional(),
+  oauth_connection_id: z.string().uuid().nullable().optional(),
   auth_header_name: z.string().min(1).max(100).default("Authorization"),
   auth_scheme: z.enum(["bearer", "raw", "none"]).default("bearer"),
   allowed_operations: z.array(z.string()).default([]),
@@ -71,6 +72,7 @@ export const AgentHttpToolSpecSchema = z.object({
   url: z.string().min(1).max(2000),
   headers: z.record(z.string()).default({}),
   auth_api_key_id: z.string().uuid().nullable().optional(),
+  oauth_connection_id: z.string().uuid().nullable().optional(),
   auth_header_name: z.string().min(1).max(100).default("Authorization"),
   auth_scheme: z.enum(["bearer", "raw", "none"]).default("bearer"),
   parameters_schema: z.record(z.unknown()).default({ type: "object", properties: {} }),
@@ -101,6 +103,7 @@ export const ToolNodeDataSchema = BaseNodeDataSchema.extend({
   rag_collection_ids: z.array(z.string().uuid()).default([]),
   rag_top_k: z.number().int().min(1).max(20).default(5),
   auth_api_key_id: z.string().uuid().nullable().optional(),
+  oauth_connection_id: z.string().uuid().nullable().optional(),
   auth_header_name: z.string().min(1).max(100).default("Authorization"),
   auth_scheme: z.enum(["bearer", "raw", "none"]).default("bearer"),
 });

@@ -7,7 +7,13 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from app.schemas.workflow import AgentNodeData, ToolNodeData, WorkflowDefinition
+from app.schemas.workflow import (
+    AgentHttpToolSpec,
+    AgentNodeData,
+    AgentOpenApiToolBinding,
+    ToolNodeData,
+    WorkflowDefinition,
+)
 
 
 def _sample_multi_agent_workflow() -> dict:
@@ -220,4 +226,67 @@ def test_agent_node_unsupported_http_tool_method_rejected() -> None:
                     "url": "https://api.example.com/users",
                 }
             ],
+        )
+
+
+def test_oauth_connection_id_defaults_to_none() -> None:
+    tool_data = ToolNodeData(label="HTTP Call", tool_kind="http")
+    assert tool_data.oauth_connection_id is None
+
+    oa_binding = AgentOpenApiToolBinding(spec_url="https://api.example.com/openapi.json")
+    assert oa_binding.oauth_connection_id is None
+
+    http_spec = AgentHttpToolSpec(
+        name="fetch_items",
+        description="Fetch items from API",
+        url="https://api.example.com/items",
+    )
+    assert http_spec.oauth_connection_id is None
+
+
+def test_oauth_connection_id_accepts_valid_uuid() -> None:
+    conn_id = uuid4()
+
+    tool_data = ToolNodeData(
+        label="OAuth HTTP Call",
+        tool_kind="http",
+        oauth_connection_id=str(conn_id),  # type: ignore[arg-type]
+    )
+    assert tool_data.oauth_connection_id == conn_id
+
+    oa_binding = AgentOpenApiToolBinding(
+        spec_url="https://api.example.com/openapi.json",
+        oauth_connection_id=conn_id,
+    )
+    assert oa_binding.oauth_connection_id == conn_id
+
+    http_spec = AgentHttpToolSpec(
+        name="fetch_items",
+        description="Fetch items from API",
+        url="https://api.example.com/items",
+        oauth_connection_id=str(conn_id),  # type: ignore[arg-type]
+    )
+    assert http_spec.oauth_connection_id == conn_id
+
+
+def test_oauth_connection_id_rejects_invalid_uuid() -> None:
+    with pytest.raises(ValidationError):
+        ToolNodeData(
+            label="Bad OAuth Tool",
+            tool_kind="http",
+            oauth_connection_id="not-a-uuid",  # type: ignore[arg-type]
+        )
+
+    with pytest.raises(ValidationError):
+        AgentOpenApiToolBinding(
+            spec_url="https://api.example.com/openapi.json",
+            oauth_connection_id="not-a-uuid",  # type: ignore[arg-type]
+        )
+
+    with pytest.raises(ValidationError):
+        AgentHttpToolSpec(
+            name="fetch_items",
+            description="Fetch items from API",
+            url="https://api.example.com/items",
+            oauth_connection_id="not-a-uuid",  # type: ignore[arg-type]
         )

@@ -55,6 +55,7 @@ class SupervisorNodeData(BaseNodeData, LLMConfigMixin):
 class AgentOpenApiToolBinding(BaseModel):
     spec_url: str = Field(min_length=1, max_length=2000)
     auth_api_key_id: UUID | None = None
+    oauth_connection_id: UUID | None = None
     auth_header_name: str = Field(default="Authorization", min_length=1, max_length=100)
     auth_scheme: Literal["bearer", "raw", "none"] = "bearer"
     allowed_operations: list[str] = Field(default_factory=list)
@@ -67,6 +68,7 @@ class AgentHttpToolSpec(BaseModel):
     url: str = Field(min_length=1, max_length=2000)
     headers: dict[str, str] = Field(default_factory=dict)
     auth_api_key_id: UUID | None = None
+    oauth_connection_id: UUID | None = None
     auth_header_name: str = Field(default="Authorization", min_length=1, max_length=100)
     auth_scheme: Literal["bearer", "raw", "none"] = "bearer"
     parameters_schema: dict[str, Any] = Field(
@@ -99,6 +101,7 @@ class ToolNodeData(BaseNodeData):
     rag_collection_ids: list[UUID] = Field(default_factory=list)
     rag_top_k: int = Field(default=5, ge=1, le=20)
     auth_api_key_id: UUID | None = None
+    oauth_connection_id: UUID | None = None
     auth_header_name: str = Field(default="Authorization", min_length=1, max_length=100)
     auth_scheme: Literal["bearer", "raw", "none"] = "bearer"
 

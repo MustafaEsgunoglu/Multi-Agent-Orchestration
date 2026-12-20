@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import encrypt_secret
 from app.core.tenant import TenantContext, get_current_tenant_context
-from app.db.models import McpServer
+from app.db.models import McpServer, OAuthConnection
 from app.db.rls import get_tenant_db
 from app.engine.mcp_client import (
     MCPClient,
@@ -33,6 +33,7 @@ class McpServerCreateRequest(BaseModel):
     transport: Literal["sse", "stdio"] = "sse"
     endpoint_or_command: str = Field(min_length=1, max_length=1000)
     auth_headers: dict[str, str] | None = None
+    oauth_connection_id: UUID | None = None
 
 
 class McpServerUpdateRequest(BaseModel):
@@ -41,6 +42,7 @@ class McpServerUpdateRequest(BaseModel):
     endpoint_or_command: str | None = Field(default=None, min_length=1, max_length=1000)
     auth_headers: dict[str, str] | None = None
     clear_auth_headers: bool = False
+    oauth_connection_id: UUID | None = None
     is_active: bool | None = None
 
 
@@ -53,9 +55,33 @@ class McpServerResponse(BaseModel):
     name: str
     transport: str
     endpoint_or_command: str
+    oauth_connection_id: UUID | None = None
     has_auth_headers: bool = False
     is_active: bool
     created_at: datetime
+
+
+async def _validate_oauth_connection_scope(
+    db: AsyncSession,
+    *,
+    oauth_connection_id: UUID | None,
+    tenant_id: UUID,
+    workspace_id: UUID,
+) -> None:
+    if oauth_connection_id is None:
+        return
+    conn = await db.scalar(
+        select(OAuthConnection).where(
+            OAuthConnection.id == oauth_connection_id,
+            OAuthConnection.tenant_id == tenant_id,
+            OAuthConnection.workspace_id == workspace_id,
+        )
+    )
+    if conn is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="OAuth connection not found.",
+        )
 
 
 class OpenApiImportRequest(BaseModel):
@@ -83,6 +109,13 @@ async def register_mcp_server(
                 detail=str(exc),
             ) from None
 
+    await _validate_oauth_connection_scope(
+        db,
+        oauth_connection_id=payload.oauth_connection_id,
+        tenant_id=ctx.tenant_id,
+        workspace_id=ctx.workspace_id,
+    )
+
     encrypted_headers = (
         encrypt_secret(json.dumps(payload.auth_headers), aad=str(ctx.tenant_id))
         if payload.auth_headers
@@ -95,6 +128,7 @@ async def register_mcp_server(
         transport=payload.transport,
         endpoint_or_command=payload.endpoint_or_command,
         encrypted_auth_headers=encrypted_headers,
+        oauth_connection_id=payload.oauth_connection_id,
     )
     db.add(server)
     await db.flush()
@@ -163,6 +197,14 @@ async def update_mcp_server(
         server.endpoint_or_command = payload.endpoint_or_command
     if payload.is_active is not None:
         server.is_active = payload.is_active
+    if "oauth_connection_id" in payload.model_fields_set:
+        await _validate_oauth_connection_scope(
+            db,
+            oauth_connection_id=payload.oauth_connection_id,
+            tenant_id=ctx.tenant_id,
+            workspace_id=ctx.workspace_id,
+        )
+        server.oauth_connection_id = payload.oauth_connection_id
 
     if payload.clear_auth_headers:
         server.encrypted_auth_headers = None

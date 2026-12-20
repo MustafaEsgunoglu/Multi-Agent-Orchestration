@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import os
 import shlex
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -42,8 +43,15 @@ def validate_stdio_command(command: str) -> list[str]:
         if token in cleaned:
             raise ValueError(f"Disallowed shell token {token!r} in stdio MCP command.")
 
-    args = shlex.split(cleaned)
-    if not args:
+    if "\\" in cleaned or os.name == "nt":
+        raw_args = shlex.split(cleaned, posix=False)
+        args = [
+            tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'") else tok
+            for tok in raw_args
+        ]
+    else:
+        args = shlex.split(cleaned)
+    if not args or not args[0].strip():
         raise ValueError("Empty stdio MCP command.")
 
     settings = get_settings()

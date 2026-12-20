@@ -81,7 +81,7 @@ def _override_deps(ctx: TenantContext, db: _FakeAsyncSession) -> None:
     app.dependency_overrides[get_tenant_db] = lambda: db
 
 
-@pytest.mark.parametrize("bad_command", ["", "   ", "\t\n"])
+@pytest.mark.parametrize("bad_command", ["", "   ", "\t\n", '""', "''"])
 def test_validate_stdio_command_rejects_empty(bad_command: str) -> None:
     with pytest.raises(ValueError):
         validate_stdio_command(bad_command)
@@ -127,6 +127,12 @@ def test_validate_stdio_command_allows_and_filters_allowlist_in_production() -> 
 
         args_with_path = validate_stdio_command("/usr/local/bin/npx -y @acme/server")
         assert args_with_path == ["/usr/local/bin/npx", "-y", "@acme/server"]
+
+        args_win_unquoted = validate_stdio_command(r"C:\Tools\bin\npx -y @acme/server")
+        assert args_win_unquoted == [r"C:\Tools\bin\npx", "-y", "@acme/server"]
+
+        args_win_quoted = validate_stdio_command(r'"C:\Program Files\nodejs\npx" -y @acme/server')
+        assert args_win_quoted == [r"C:\Program Files\nodejs\npx", "-y", "@acme/server"]
 
         with pytest.raises(ValueError):
             validate_stdio_command("python -m http.server")

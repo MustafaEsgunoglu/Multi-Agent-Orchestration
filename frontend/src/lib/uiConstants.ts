@@ -45,7 +45,7 @@ export const PROVIDER_LABELS: Record<string, string> = {
   custom: "Custom",
 };
 
-export const TOOL_KINDS = ["mcp", "openapi", "rag", "http"] as const;
+export const TOOL_KINDS = ["mcp", "openapi", "rag", "http", "image"] as const;
 
 export type CollectionColor = "sky" | "emerald" | "amber" | "violet" | "rose" | "slate";
 

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from typing import TYPE_CHECKING, Any, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 from sqlalchemy import select
@@ -13,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import decrypt_secret
 from app.db.models import McpServer
+from app.engine.llm import ImageClient, LiteLLMClient
 from app.engine.mcp_client import (
     DynamicToolSpec,
     MCPClient,
@@ -137,6 +139,33 @@ async def _resolve_tool_auth_headers(
     return {}
 
 
+def _find_latest_image_source(state: WorkflowState) -> dict[str, Any] | None:
+    """Return the latest image artifact, falling back to the latest image attachment."""
+    for source_list in (state.get("artifacts", []), state.get("attachments", [])):
+        if not isinstance(source_list, list):
+            continue
+        for item in reversed(source_list):
+            if (
+                isinstance(item, dict)
+                and item.get("kind") == "image"
+                and isinstance(item.get("data_url"), str)
+                and item["data_url"].startswith("data:")
+            ):
+                return item
+    return None
+
+
+def _decode_data_url(data_url: str) -> tuple[str, bytes]:
+    """Parse a base64 data URL into (mime_type, raw_bytes)."""
+    header, sep, b64_payload = data_url.partition(",")
+    if not sep or ";base64" not in header:
+        raise ValueError("Image data URL must be base64-encoded.")
+    mime_part = header[len("data:") :].split(";", 1)[0].strip()
+    mime_type = mime_part or "image/png"
+    raw_bytes = base64.b64decode(b64_payload)
+    return mime_type, raw_bytes
+
+
 def build_tool_executor(
     db: AsyncSession | None,
     tenant_id: UUID,
@@ -145,8 +174,9 @@ def build_tool_executor(
     api_key_resolver: ApiKeyResolver | None = None,
     rag_retriever: RagRetriever | None = None,
     http_client: httpx.AsyncClient | None = None,
+    image_client: ImageClient | None = None,
 ) -> ToolExecutor:
-    """Build a run-scoped ToolExecutor supporting rag, mcp, openapi, and http ToolNodes."""
+    """Build a run-scoped ToolExecutor supporting rag, mcp, openapi, http, and image ToolNodes."""
     openapi_cache: dict[str, tuple[list[DynamicToolSpec], str]] = {}
 
     async def execute_tool(node: ToolNode, state: WorkflowState) -> dict[str, Any]:
@@ -302,6 +332,67 @@ def build_tool_executor(
             finally:
                 if owns_client:
                     await client.aclose()
+
+        if tool_kind == "image":
+            api_key = (
+                await api_key_resolver(node.data.auth_api_key_id)
+                if node.data.auth_api_key_id is not None and api_key_resolver is not None
+                else None
+            )
+            params = resolve_template_params(dict(node.data.static_params or {}), state)
+            prompt = str(
+                params.get("prompt")
+                or state.get("last_output")
+                or _extract_initial_prompt(state.get("input", {}))
+            ).strip()
+            if not prompt:
+                raise ValueError("Image tool requires a non-empty prompt.")
+            model = str(params.get("model") or "gpt-image-1")
+            size = str(params.get("size") or "1024x1024")
+            operation = (node.data.operation_name or "generate").strip().lower()
+            client = image_client or LiteLLMClient()
+
+            if operation == "edit":
+                source = _find_latest_image_source(state)
+                if source is None:
+                    raise ValueError(
+                        "Image edit requires an attached or previously generated image."
+                    )
+                src_mime, image_bytes = _decode_data_url(str(source["data_url"]))
+                src_filename = str(source.get("filename") or "input.png")
+                img_res = await client.aimage_edit(
+                    model=model,
+                    prompt=prompt,
+                    image_bytes=image_bytes,
+                    filename=src_filename,
+                    content_type=src_mime,
+                    api_key=api_key,
+                    size=size,
+                )
+            else:
+                img_res = await client.aimage_generate(
+                    model=model,
+                    prompt=prompt,
+                    api_key=api_key,
+                    size=size,
+                )
+
+            artifact = {
+                "id": str(uuid4()),
+                "kind": "image",
+                "filename": f"{node.id}_{operation}.png",
+                "content_type": img_res.content_type,
+                "data_url": img_res.data_url,
+                "model": img_res.model,
+                "prompt": prompt,
+            }
+            return {
+                "tool_kind": "image",
+                "operation": operation,
+                "model": img_res.model,
+                "output": f"Generated image ({artifact['filename']}) using {img_res.model}.",
+                "artifacts": [artifact],
+            }
 
         raise ValueError(f"Unsupported tool_kind: {tool_kind}")
 

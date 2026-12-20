@@ -67,7 +67,7 @@ class AgentNodeData(BaseNodeData, LLMConfigMixin):
 
 
 class ToolNodeData(BaseNodeData):
-    tool_kind: Literal["mcp", "openapi", "rag", "http"] = "mcp"
+    tool_kind: Literal["mcp", "openapi", "rag", "http", "image"] = "mcp"
     mcp_server_id: UUID | None = None
     openapi_spec_url: str | None = None
     operation_name: str | None = Field(default=None, max_length=120)

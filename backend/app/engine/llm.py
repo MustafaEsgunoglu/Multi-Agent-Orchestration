@@ -7,6 +7,7 @@ Security & Architecture rules:
 
 from __future__ import annotations
 
+import io
 import json
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -76,6 +77,72 @@ def _parse_tool_calls(raw_tool_calls: Any) -> tuple[LLMToolCall, ...]:
         parsed.append(LLMToolCall(id=call_id, name=name, arguments=arguments))
 
     return tuple(parsed)
+
+
+@dataclass(frozen=True, slots=True)
+class ImageCallResult:
+    data_url: str
+    content_type: str
+    model: str
+    revised_prompt: str | None = None
+
+
+class ImageClient(Protocol):
+    async def aimage_generate(
+        self,
+        *,
+        model: str,
+        prompt: str,
+        api_key: str | None = None,
+        size: str = "1024x1024",
+    ) -> ImageCallResult: ...
+
+    async def aimage_edit(
+        self,
+        *,
+        model: str,
+        prompt: str,
+        image_bytes: bytes,
+        filename: str,
+        content_type: str,
+        api_key: str | None = None,
+        size: str = "1024x1024",
+    ) -> ImageCallResult: ...
+
+
+def _normalize_image_response(response: Any, model: str) -> ImageCallResult:
+    """Extract base64 data URL or remote URL from LiteLLM image response."""
+    data = getattr(response, "data", None)
+    if data is None and isinstance(response, dict):
+        data = response.get("data")
+    if not data:
+        raise RuntimeError("Image generation returned no data.")
+
+    first = data[0]
+    if isinstance(first, dict):
+        b64_json = first.get("b64_json")
+        url = first.get("url")
+        revised_prompt = first.get("revised_prompt")
+    else:
+        b64_json = getattr(first, "b64_json", None)
+        url = getattr(first, "url", None)
+        revised_prompt = getattr(first, "revised_prompt", None)
+
+    if b64_json:
+        return ImageCallResult(
+            data_url=f"data:image/png;base64,{b64_json}",
+            content_type="image/png",
+            model=model,
+            revised_prompt=str(revised_prompt) if revised_prompt else None,
+        )
+    if url:
+        return ImageCallResult(
+            data_url=str(url),
+            content_type="image/png",
+            model=model,
+            revised_prompt=str(revised_prompt) if revised_prompt else None,
+        )
+    raise RuntimeError("Image generation response contained neither b64_json nor url.")
 
 
 class LLMClient(Protocol):
@@ -174,3 +241,62 @@ class LiteLLMClient:
             estimated_cost_usd=round(cost, 6),
             tool_calls=tool_calls,
         )
+
+    async def aimage_generate(
+        self,
+        *,
+        model: str,
+        prompt: str,
+        api_key: str | None = None,
+        size: str = "1024x1024",
+    ) -> ImageCallResult:
+        import litellm
+
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "prompt": prompt,
+            "size": size,
+        }
+        resolved_key = api_key
+        if not resolved_key:
+            from app.core.config import get_settings
+
+            resolved_key = get_settings().openai_api_key
+        if resolved_key:
+            kwargs["api_key"] = resolved_key
+
+        response = await litellm.aimage_generation(**kwargs)
+        return _normalize_image_response(response, model)
+
+    async def aimage_edit(
+        self,
+        *,
+        model: str,
+        prompt: str,
+        image_bytes: bytes,
+        filename: str,
+        content_type: str,
+        api_key: str | None = None,
+        size: str = "1024x1024",
+    ) -> ImageCallResult:
+        import litellm
+
+        image_buffer = io.BytesIO(image_bytes)
+        image_buffer.name = filename
+
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "prompt": prompt,
+            "image": image_buffer,
+            "size": size,
+        }
+        resolved_key = api_key
+        if not resolved_key:
+            from app.core.config import get_settings
+
+            resolved_key = get_settings().openai_api_key
+        if resolved_key:
+            kwargs["api_key"] = resolved_key
+
+        response = await litellm.aimage_edit(**kwargs)
+        return _normalize_image_response(response, model)

@@ -67,7 +67,7 @@ export const AgentNodeDataSchema = BaseNodeDataSchema.merge(LLMConfigSchema).ext
 });
 
 export const ToolNodeDataSchema = BaseNodeDataSchema.extend({
-  tool_kind: z.enum(["mcp", "openapi", "rag", "http"]).default("mcp"),
+  tool_kind: z.enum(["mcp", "openapi", "rag", "http", "image"]).default("mcp"),
   mcp_server_id: z.string().uuid().nullable().optional(),
   openapi_spec_url: z.string().nullable().optional(),
   operation_name: z.string().max(120).nullable().optional(),

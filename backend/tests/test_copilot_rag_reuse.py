@@ -90,6 +90,9 @@ class FakePoolOnlySession:
         if not isinstance(stmt, Select):
             return _FakeExecResult([])
 
+        if stmt.column_descriptions[0].get("entity") is not NodePool:
+            return _FakeExecResult([])
+
         compiled = stmt.compile()
         params = compiled.params
         tenant_val = next((v for k, v in params.items() if "tenant_id" in k), None)

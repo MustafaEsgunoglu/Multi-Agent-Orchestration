@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from app.db.models import NodePool
 from app.engine.llm import LiteLLMClient, LLMClient
 from app.rag.catalog import CatalogMatch
-from app.schemas.workflow import WorkflowDefinition
+from app.schemas.workflow import AgentNode, ToolNode, WorkflowDefinition
 
 COPILOT_SYSTEM_PROMPT = """You are an expert Multi-Agent Workflow Architect.
 Given a user's natural language goal, produce a valid JSON object matching the canonical WorkflowDefinition schema.
@@ -30,6 +30,20 @@ STRICT RULES:
    - "edges": list of {"id", "source", "target", "condition" (optional)}
      No dangling edges, no self-loops, no edges targeting "start", no edges originating from "end".
 3. Arrange node positions left-to-right cleanly (x increments by ~240, y spaced by ~140 for branches).
+4. Node integration fields:
+   - "agent" node `data`:
+     - `mcp_server_ids`: list of UUIDs
+     - `tool_ids`: list of strings
+     - `openapi_tools`: list of `{"spec_url", "allowed_operations", "auth_api_key_id", "oauth_connection_id", "auth_header_name", "auth_scheme"}`
+     - `http_tools`: list of `{"name", "description", "method", "url", "headers", "parameters_schema", "auth_api_key_id", "oauth_connection_id", "auth_header_name", "auth_scheme"}`
+   - "tool" node `data`:
+     - `tool_kind`: `"mcp" | "openapi" | "rag" | "http" | "image"`
+     - `mcp_server_id`: optional UUID
+     - `openapi_spec_url`: optional string
+     - `operation_name`: optional string
+     - `oauth_connection_id`: optional UUID
+     - `static_params`: dict supporting template tokens `{{last_output}}`, `{{input.*}}`, `{{context.*}}` (for `http`: `url`, `method`, `headers`, `params`, `body`).
+5. STRICT INTEGRATION ID RULE: ONLY reference `mcp_server_id` / `mcp_server_ids` listed in "Available MCP Servers" and `oauth_connection_id` listed in "Available OAuth2 Connections". NEVER invent UUIDs.
 """
 
 
@@ -50,6 +64,23 @@ class ReusedPoolNodeInfo:
     canvas_node_id: str
     name: str
     node_type: str
+
+
+@dataclass(frozen=True, slots=True)
+class AvailableMcpServer:
+    id: UUID
+    name: str
+    transport: str
+    has_oauth: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class AvailableOAuthConnection:
+    id: UUID
+    name: str
+    provider: str
+    status: str
+    scopes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +141,68 @@ def _format_catalog_pool_nodes(catalog_pool_nodes: list[CatalogMatch]) -> str:
         for line in match.summary_text.splitlines():
             lines.append(f"  {line}")
     return "\n".join(lines)
+
+
+def _format_mcp_servers(servers: list[AvailableMcpServer]) -> str:
+    lines = ["Available MCP Servers:"]
+    for srv in servers:
+        oauth_note = " | OAuth2: yes" if srv.has_oauth else ""
+        lines.append(
+            f"- ID: {srv.id} | Name: {srv.name} | Transport: {srv.transport}{oauth_note}"
+        )
+    return "\n".join(lines)
+
+
+def _format_oauth_connections(connections: list[AvailableOAuthConnection]) -> str:
+    lines = ["Available OAuth2 Connections:"]
+    for conn in connections:
+        scopes = ", ".join(conn.scopes) if conn.scopes else "none"
+        lines.append(
+            f"- ID: {conn.id} | Name: {conn.name} | Provider: {conn.provider} "
+            f"| Status: {conn.status} | Scopes: {scopes}"
+        )
+    return "\n".join(lines)
+
+
+def _sanitize_integration_ids(
+    workflow: WorkflowDefinition,
+    *,
+    valid_mcp_ids: set[UUID] | None,
+    valid_oauth_ids: set[UUID] | None,
+) -> None:
+    """Strip hallucinated or out-of-workspace MCP and OAuth2 UUIDs."""
+    for node in workflow.nodes:
+        if isinstance(node, AgentNode):
+            if valid_mcp_ids is not None:
+                node.data.mcp_server_ids = [
+                    mid for mid in node.data.mcp_server_ids if mid in valid_mcp_ids
+                ]
+            if valid_oauth_ids is not None:
+                for openapi_tool in node.data.openapi_tools:
+                    if (
+                        openapi_tool.oauth_connection_id is not None
+                        and openapi_tool.oauth_connection_id not in valid_oauth_ids
+                    ):
+                        openapi_tool.oauth_connection_id = None
+                for http_tool in node.data.http_tools:
+                    if (
+                        http_tool.oauth_connection_id is not None
+                        and http_tool.oauth_connection_id not in valid_oauth_ids
+                    ):
+                        http_tool.oauth_connection_id = None
+        elif isinstance(node, ToolNode):
+            if (
+                valid_mcp_ids is not None
+                and node.data.mcp_server_id is not None
+                and node.data.mcp_server_id not in valid_mcp_ids
+            ):
+                node.data.mcp_server_id = None
+            if (
+                valid_oauth_ids is not None
+                and node.data.oauth_connection_id is not None
+                and node.data.oauth_connection_id not in valid_oauth_ids
+            ):
+                node.data.oauth_connection_id = None
 
 
 def _extract_catalog_description(match: CatalogMatch) -> str | None:
@@ -184,12 +277,24 @@ async def generate_workflow_from_prompt(
     catalog_workflows: list[CatalogMatch] | None = None,
     catalog_pool_nodes: list[CatalogMatch] | None = None,
     pool_nodes_by_id: dict[UUID, NodePool] | None = None,
+    available_mcp_servers: list[AvailableMcpServer] | None = None,
+    available_oauth_connections: list[AvailableOAuthConnection] | None = None,
     force_new: bool = False,
 ) -> CopilotResult:
     """Generate or reuse a canonical WorkflowDefinition with pool hydration and retries."""
     client = llm_client or LiteLLMClient()
     available_workflows = list(catalog_workflows or [])
     available_pool_nodes = list(catalog_pool_nodes or [])
+    valid_mcp_ids = (
+        {srv.id for srv in available_mcp_servers}
+        if available_mcp_servers is not None
+        else None
+    )
+    valid_oauth_ids = (
+        {conn.id for conn in available_oauth_connections}
+        if available_oauth_connections is not None
+        else None
+    )
     allow_workflow_reuse = bool(available_workflows) and not force_new
     workflow_matches_by_id = {m.entity_id: m for m in available_workflows}
 
@@ -204,6 +309,10 @@ async def generate_workflow_from_prompt(
         user_parts.append(_format_catalog_workflows(available_workflows))
     if available_pool_nodes:
         user_parts.append(_format_catalog_pool_nodes(available_pool_nodes))
+    if available_mcp_servers:
+        user_parts.append(_format_mcp_servers(available_mcp_servers))
+    if available_oauth_connections:
+        user_parts.append(_format_oauth_connections(available_oauth_connections))
     if existing_workflow is not None:
         user_parts.append(
             f"Existing WorkflowDefinition JSON to modify:\n{existing_workflow.model_dump_json()}"
@@ -272,6 +381,11 @@ async def generate_workflow_from_prompt(
             raw_workflow = parsed.get("workflow", parsed)
             workflow = WorkflowDefinition.model_validate(raw_workflow)
             reused_pool_nodes = _hydrate_pool_nodes(workflow, pool_nodes_by_id)
+            _sanitize_integration_ids(
+                workflow,
+                valid_mcp_ids=valid_mcp_ids,
+                valid_oauth_ids=valid_oauth_ids,
+            )
             explanation = str(
                 parsed.get("explanation") or "Generated multi-agent workflow from prompt."
             )

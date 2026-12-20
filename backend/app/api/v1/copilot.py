@@ -13,9 +13,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.crypto import decrypt_secret
 from app.core.tenant import TenantContext, get_current_tenant_context
-from app.db.models import ApiKey, NodePool
+from app.db.models import ApiKey, McpServer, NodePool, OAuthConnection
 from app.db.rls import get_tenant_db
-from app.engine.copilot import CopilotGenerationError, CopilotResult, generate_workflow_from_prompt
+from app.engine.copilot import (
+    AvailableMcpServer,
+    AvailableOAuthConnection,
+    CopilotGenerationError,
+    CopilotResult,
+    generate_workflow_from_prompt,
+)
 from app.rag.catalog import ensure_catalog_synced, search_catalog
 from app.schemas.workflow import WorkflowDefinition
 
@@ -132,6 +138,52 @@ async def generate_workflow(
         )
         pool_nodes_by_id = {row.id: row for row in pool_rows}
 
+    mcp_rows = (
+        (
+            await db.execute(
+                select(McpServer).where(
+                    McpServer.tenant_id == ctx.tenant_id,
+                    McpServer.workspace_id == ctx.workspace_id,
+                    McpServer.is_active.is_(True),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    available_mcp_servers = [
+        AvailableMcpServer(
+            id=row.id,
+            name=row.name,
+            transport=row.transport,
+            has_oauth=row.oauth_connection_id is not None,
+        )
+        for row in mcp_rows
+    ]
+
+    oauth_rows = (
+        (
+            await db.execute(
+                select(OAuthConnection).where(
+                    OAuthConnection.tenant_id == ctx.tenant_id,
+                    OAuthConnection.workspace_id == ctx.workspace_id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    available_oauth_connections = [
+        AvailableOAuthConnection(
+            id=row.id,
+            name=row.name,
+            provider=row.provider,
+            status=row.status,
+            scopes=tuple(row.scopes or ()),
+        )
+        for row in oauth_rows
+    ]
+
     try:
         result = await generate_workflow_from_prompt(
             payload.prompt,
@@ -142,6 +194,8 @@ async def generate_workflow(
             catalog_workflows=catalog.workflows,
             catalog_pool_nodes=catalog.pool_nodes,
             pool_nodes_by_id=pool_nodes_by_id,
+            available_mcp_servers=available_mcp_servers,
+            available_oauth_connections=available_oauth_connections,
             force_new=payload.force_new,
         )
     except CopilotGenerationError as exc:

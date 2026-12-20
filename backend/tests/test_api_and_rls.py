@@ -133,3 +133,59 @@ def test_alembic_0003_migration_metadata() -> None:
     assert migration.down_revision == "0002_node_pool_and_catalog"
     assert callable(migration.upgrade)
     assert callable(migration.downgrade)
+
+
+def test_oauth_connections_model_and_rls() -> None:
+    assert "oauth_connections" in RLS_PROTECTED_TABLES
+    assert "oauth_connections" in Base.metadata.tables
+
+    enable_sql, force_sql, policy_sql = build_rls_enable_sql("oauth_connections")
+    assert enable_sql == 'ALTER TABLE "oauth_connections" ENABLE ROW LEVEL SECURITY;'
+    assert force_sql == 'ALTER TABLE "oauth_connections" FORCE ROW LEVEL SECURITY;'
+    assert "app.current_tenant_id" in policy_sql
+
+    oauth_table = Base.metadata.tables["oauth_connections"]
+    expected_cols = {
+        "id",
+        "tenant_id",
+        "workspace_id",
+        "created_at",
+        "updated_at",
+        "name",
+        "provider",
+        "authorization_url",
+        "token_url",
+        "scopes",
+        "client_id",
+        "encrypted_client_secret",
+        "encrypted_access_token",
+        "encrypted_refresh_token",
+        "token_type",
+        "expires_at",
+        "status",
+        "last_error",
+    }
+    assert expected_cols.issubset(set(oauth_table.columns.keys()))
+    assert oauth_table.columns["token_type"].default.arg == "Bearer"
+    assert oauth_table.columns["status"].default.arg == "pending"
+    assert oauth_table.columns["scopes"].default.arg(None) == []
+    assert oauth_table.columns["provider"].index is True
+    assert oauth_table.columns["status"].index is True
+
+    mcp_table = Base.metadata.tables["mcp_servers"]
+    assert "oauth_connection_id" in mcp_table.columns
+    col = mcp_table.columns["oauth_connection_id"]
+    assert col.nullable is True
+    assert col.index is True
+    fks = list(col.foreign_keys)
+    assert len(fks) == 1
+    assert fks[0].target_fullname == "oauth_connections.id"
+    assert fks[0].ondelete == "SET NULL"
+
+
+def test_alembic_0004_migration_metadata() -> None:
+    migration = importlib.import_module("app.db.alembic.versions.0004_oauth_connections")
+    assert migration.revision == "0004_oauth_connections"
+    assert migration.down_revision == "0003_knowledge_collections_fts"
+    assert callable(migration.upgrade)
+    assert callable(migration.downgrade)

@@ -25,6 +25,7 @@ RLS_PROTECTED_TABLES: tuple[str, ...] = (
     "knowledge_collections",
     "knowledge_documents",
     "document_chunks",
+    "oauth_connections",
     "mcp_servers",
     "node_pool",
     "workflow_node_usages",
@@ -174,6 +175,26 @@ class DocumentChunk(TenantScopedMixin, Base):
     metadata_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
 
 
+class OAuthConnection(TenantScopedMixin, Base):
+    """Multi-tenant OAuth2 + PKCE connection pool with AES-256-GCM encrypted secrets/tokens."""
+
+    __tablename__ = "oauth_connections"
+
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    authorization_url: Mapped[str] = mapped_column(Text, nullable=False)
+    token_url: Mapped[str] = mapped_column(Text, nullable=False)
+    scopes: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    client_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    encrypted_client_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
+    encrypted_access_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    encrypted_refresh_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    token_type: Mapped[str] = mapped_column(String(32), nullable=False, default="Bearer")
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending", index=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 class McpServer(TenantScopedMixin, Base):
     """Registered MCP server (SSE or stdio) with AES-256-GCM encrypted auth headers."""
 
@@ -183,6 +204,12 @@ class McpServer(TenantScopedMixin, Base):
     transport: Mapped[str] = mapped_column(String(16), nullable=False, default="sse")
     endpoint_or_command: Mapped[str] = mapped_column(Text, nullable=False)
     encrypted_auth_headers: Mapped[str | None] = mapped_column(Text, nullable=True)
+    oauth_connection_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("oauth_connections.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 

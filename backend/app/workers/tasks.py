@@ -12,6 +12,7 @@ from uuid import UUID
 from sqlalchemy import select
 
 from app.core.crypto import decrypt_secret
+from app.core.oauth import resolve_valid_oauth_access_token
 from app.core.tenant import TenantContext
 from app.db.base import get_session_factory
 from app.db.models import ApiKey, DocumentChunk, ExecutionRun, KnowledgeDocument, RunStep, Workflow
@@ -182,6 +183,14 @@ async def _execute_workflow_bg(
                 embedding_dimensions=embedding_dimensions,
             )
 
+        async def resolve_oauth_token(connection_id: UUID) -> str:
+            return await resolve_valid_oauth_access_token(
+                db,
+                tenant_id,
+                workspace_id,
+                connection_id,
+            )
+
         runtime = ExecutionRuntime(
             tenant_id=tenant_id,
             workspace_id=workspace_id,
@@ -193,12 +202,14 @@ async def _execute_workflow_bg(
                 workspace_id,
                 rag_retriever=rag_retriever,
                 api_key_resolver=resolve_key,
+                oauth_token_resolver=resolve_oauth_token,
             ),
             agent_tool_provider=build_agent_tool_provider(
                 db,
                 tenant_id,
                 workspace_id,
                 api_key_resolver=resolve_key,
+                oauth_token_resolver=resolve_oauth_token,
             ),
         )
         compiled = compile_workflow(workflow.definition, runtime)

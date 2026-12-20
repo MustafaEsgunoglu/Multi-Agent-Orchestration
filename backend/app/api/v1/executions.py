@@ -22,13 +22,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.crypto import decrypt_secret
+from app.core.oauth import resolve_valid_oauth_access_token
 from app.core.tenant import TenantContext, get_current_tenant_context
 from app.db.models import ApiKey, ExecutionRun, RunStep, Workflow
 from app.db.rls import get_tenant_db
 from app.engine.compiler import compile_workflow
 from app.engine.nodes import ExecutionRuntime, RagRetriever
 from app.engine.pool_resolver import resolve_workflow_pool_nodes
-from app.engine.tool_runtime import build_agent_tool_provider, build_tool_executor
+from app.engine.tool_runtime import (
+    OAuthTokenResolver,
+    build_agent_tool_provider,
+    build_tool_executor,
+)
 from app.rag.catalog import resolve_embedding_config
 from app.rag.parser import parse_document_bytes
 from app.rag.retriever import RetrievedChunk, hybrid_retrieve_chunks
@@ -112,8 +117,21 @@ async def _load_workflow(
     return workflow
 
 
+def _make_oauth_token_resolver(db: AsyncSession, ctx: TenantContext) -> OAuthTokenResolver:
+    async def resolve(connection_id: UUID) -> str:
+        return await resolve_valid_oauth_access_token(
+            db,
+            ctx.tenant_id,
+            ctx.workspace_id,
+            connection_id,
+        )
+
+    return resolve
+
+
 def _build_runtime(db: AsyncSession, ctx: TenantContext) -> ExecutionRuntime:
     api_key_resolver = _make_api_key_resolver(db, ctx)
+    oauth_token_resolver = _make_oauth_token_resolver(db, ctx)
     rag_retriever = _make_rag_retriever(db, ctx)
     return ExecutionRuntime(
         tenant_id=ctx.tenant_id,
@@ -125,6 +143,7 @@ def _build_runtime(db: AsyncSession, ctx: TenantContext) -> ExecutionRuntime:
             ctx.tenant_id,
             ctx.workspace_id,
             api_key_resolver=api_key_resolver,
+            oauth_token_resolver=oauth_token_resolver,
             rag_retriever=rag_retriever,
         ),
         agent_tool_provider=build_agent_tool_provider(
@@ -132,6 +151,7 @@ def _build_runtime(db: AsyncSession, ctx: TenantContext) -> ExecutionRuntime:
             ctx.tenant_id,
             ctx.workspace_id,
             api_key_resolver=api_key_resolver,
+            oauth_token_resolver=oauth_token_resolver,
         ),
     )
 

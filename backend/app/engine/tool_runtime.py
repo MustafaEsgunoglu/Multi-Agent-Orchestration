@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import json
 import re
@@ -34,6 +35,8 @@ if TYPE_CHECKING:
         AgentOpenApiToolBinding,
         ToolNode,
     )
+
+OAuthTokenResolver = Callable[[UUID], Awaitable[str]]
 
 _TEMPLATE_TOKEN_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}")
 _PATH_PARAM_RE = re.compile(r"\{([a-zA-Z0-9_]+)\}")
@@ -125,17 +128,47 @@ def _decrypt_auth_headers(server: McpServer, tenant_id: UUID) -> dict[str, str] 
     return {str(k): str(v) for k, v in data.items()}
 
 
+async def _resolve_mcp_auth_headers(
+    server: McpServer,
+    tenant_id: UUID,
+    oauth_token_resolver: OAuthTokenResolver | None,
+) -> dict[str, str] | None:
+    """Decrypt MCP auth headers and merge an OAuth2 Bearer token if configured."""
+    headers = dict(_decrypt_auth_headers(server, tenant_id) or {})
+    oauth_connection_id = getattr(server, "oauth_connection_id", None)
+    if oauth_connection_id is not None:
+        if oauth_token_resolver is None:
+            raise ValueError("OAuth2 connection requires an oauth_token_resolver.")
+        token = await oauth_token_resolver(oauth_connection_id)
+        if token:
+            headers = {k: v for k, v in headers.items() if k.lower() != "authorization"}
+            headers["Authorization"] = f"Bearer {token}"
+    return headers or None
+
+
 async def _resolve_auth_headers(
     *,
     auth_api_key_id: UUID | None,
     auth_header_name: str,
     auth_scheme: str,
     api_key_resolver: ApiKeyResolver | None,
+    oauth_connection_id: UUID | None = None,
+    oauth_token_resolver: OAuthTokenResolver | None = None,
 ) -> tuple[dict[str, str], str | None]:
-    """Decrypt a referenced API key into an outgoing auth header.
+    """Resolve an OAuth2 connection token or API key into an outgoing auth header.
 
     Returns `(headers, raw_secret)` so callers can redact echoed secrets on errors.
     """
+    if oauth_connection_id is not None:
+        if oauth_token_resolver is None:
+            raise ValueError("OAuth2 connection requires an oauth_token_resolver.")
+        token = await oauth_token_resolver(oauth_connection_id)
+        if not token:
+            return {}, None
+        if auth_scheme == "raw":
+            return {auth_header_name: token}, token
+        return {auth_header_name: f"Bearer {token}"}, token
+
     if auth_api_key_id is None or auth_scheme == "none" or api_key_resolver is None:
         return {}, None
     secret = await api_key_resolver(auth_api_key_id)
@@ -151,21 +184,27 @@ async def _resolve_auth_headers(
 async def _resolve_tool_auth_headers(
     node: ToolNode,
     api_key_resolver: ApiKeyResolver | None,
-) -> dict[str, str]:
-    """Decrypt a ToolNode's referenced API key into an outgoing auth header."""
-    headers, _ = await _resolve_auth_headers(
+    oauth_token_resolver: OAuthTokenResolver | None = None,
+) -> tuple[dict[str, str], str | None]:
+    """Resolve a ToolNode's OAuth2 connection or API key into an outgoing auth header."""
+    return await _resolve_auth_headers(
         auth_api_key_id=node.data.auth_api_key_id,
         auth_header_name=node.data.auth_header_name,
         auth_scheme=node.data.auth_scheme,
         api_key_resolver=api_key_resolver,
+        oauth_connection_id=node.data.oauth_connection_id,
+        oauth_token_resolver=oauth_token_resolver,
     )
-    return headers
+
+
+def _secret_variants(secret: str | None) -> list[str]:
+    if not secret:
+        return []
+    return [f"Bearer {secret}", secret]
 
 
 def _redact_secret(text: str, secret: str | None) -> str:
-    if secret and secret in text:
-        return text.replace(secret, "[REDACTED]")
-    return text
+    return _redact_secrets_in_text(text, _secret_variants(secret))
 
 
 def _extract_header_secrets(headers: dict[str, str] | None) -> list[str]:
@@ -193,10 +232,11 @@ def _redact_secrets_in_text(text: str, secrets: list[str]) -> str:
 
 
 def _redact_value(value: Any, secret: str | None) -> Any:
-    if not secret:
+    variants = _secret_variants(secret)
+    if not variants:
         return value
     if isinstance(value, str):
-        return _redact_secret(value, secret)
+        return _redact_secrets_in_text(value, variants)
     if isinstance(value, dict):
         return {k: _redact_value(v, secret) for k, v in value.items()}
     if isinstance(value, list):
@@ -271,12 +311,16 @@ def build_tool_executor(
     workspace_id: UUID,
     *,
     api_key_resolver: ApiKeyResolver | None = None,
+    oauth_token_resolver: OAuthTokenResolver | None = None,
     rag_retriever: RagRetriever | None = None,
     http_client: httpx.AsyncClient | None = None,
     image_client: ImageClient | None = None,
 ) -> ToolExecutor:
     """Build a run-scoped ToolExecutor supporting rag, mcp, openapi, http, and image ToolNodes."""
-    openapi_cache: dict[str, tuple[list[DynamicToolSpec], str]] = {}
+    openapi_cache: dict[
+        tuple[str, UUID | None, UUID | None, str, str],
+        tuple[list[DynamicToolSpec], str],
+    ] = {}
 
     async def execute_tool(node: ToolNode, state: WorkflowState) -> dict[str, Any]:
         tool_kind = node.data.tool_kind
@@ -334,7 +378,8 @@ def build_tool_executor(
                 workspace_id,
                 node.data.mcp_server_id,
             )
-            headers = _decrypt_auth_headers(server, tenant_id)
+            headers = await _resolve_mcp_auth_headers(server, tenant_id, oauth_token_resolver)
+            header_secrets = _extract_header_secrets(headers)
             resolved_args = resolve_template_params(dict(node.data.static_params or {}), state)
             client = MCPClient(
                 transport=cast(Any, server.transport),
@@ -342,7 +387,14 @@ def build_tool_executor(
                 auth_headers=headers,
                 http_client=http_client,
             )
-            result = await client.call_tool(node.data.operation_name, resolved_args)
+            try:
+                result = await client.call_tool(node.data.operation_name, resolved_args)
+            except Exception as exc:
+                msg = str(exc)
+                redacted = _redact_secrets_in_text(msg, header_secrets)
+                if redacted != msg:
+                    raise RuntimeError(redacted) from None
+                raise
             return {
                 "tool_kind": "mcp",
                 "server_id": str(server.id),
@@ -357,16 +409,32 @@ def build_tool_executor(
                 raise ValueError("ToolNode 'openapi' requires operation_name.")
 
             spec_url = node.data.openapi_spec_url
-            auth_headers = await _resolve_tool_auth_headers(node, api_key_resolver)
-            cached = openapi_cache.get(spec_url)
+            auth_headers, raw_secret = await _resolve_tool_auth_headers(
+                node,
+                api_key_resolver,
+                oauth_token_resolver,
+            )
+            cache_key = (
+                spec_url,
+                node.data.auth_api_key_id,
+                node.data.oauth_connection_id,
+                node.data.auth_header_name,
+                node.data.auth_scheme,
+            )
+            cached = openapi_cache.get(cache_key)
             if cached is None:
-                spec, base_url = await fetch_openapi_spec(
-                    spec_url,
-                    auth_headers=auth_headers,
-                    http_client=http_client,
-                )
+                try:
+                    spec, base_url = await fetch_openapi_spec(
+                        spec_url,
+                        auth_headers=auth_headers,
+                        http_client=http_client,
+                    )
+                except Exception as exc:
+                    if raw_secret and raw_secret in str(exc):
+                        raise RuntimeError(_redact_secret(str(exc), raw_secret)) from None
+                    raise
                 tools = parse_openapi_spec(spec, base_url=base_url)
-                openapi_cache[spec_url] = (tools, base_url)
+                openapi_cache[cache_key] = (tools, base_url)
             else:
                 tools, _base_url = cached
 
@@ -375,12 +443,19 @@ def build_tool_executor(
                 raise ValueError(f"OpenAPI operation '{node.data.operation_name}' not found.")
 
             resolved_args = resolve_template_params(dict(node.data.static_params or {}), state)
-            res = await invoke_openapi_tool(
-                tool,
-                resolved_args,
-                auth_headers=auth_headers,
-                http_client=http_client,
-            )
+            try:
+                res = await invoke_openapi_tool(
+                    tool,
+                    resolved_args,
+                    auth_headers=auth_headers,
+                    http_client=http_client,
+                )
+            except Exception as exc:
+                if raw_secret and raw_secret in str(exc):
+                    raise RuntimeError(_redact_secret(str(exc), raw_secret)) from None
+                raise
+            if not res.get("ok") and raw_secret:
+                res["output"] = _redact_value(res.get("output"), raw_secret)
             return {
                 "tool_kind": "openapi",
                 "operation": node.data.operation_name,
@@ -397,7 +472,11 @@ def build_tool_executor(
                 if isinstance(params.get("headers"), dict)
                 else {}
             )
-            auth_headers = await _resolve_tool_auth_headers(node, api_key_resolver)
+            auth_headers, raw_secret = await _resolve_tool_auth_headers(
+                node,
+                api_key_resolver,
+                oauth_token_resolver,
+            )
             if auth_headers:
                 auth_keys_lower = {k.lower() for k in auth_headers}
                 headers = {
@@ -422,12 +501,18 @@ def build_tool_executor(
                     if "application/json" in content_type.lower() and response.content
                     else response.text
                 )
+                if not response.is_success and raw_secret:
+                    body = _redact_value(body, raw_secret)
                 return {
                     "tool_kind": "http",
                     "status_code": response.status_code,
                     "ok": response.is_success,
                     "output": body,
                 }
+            except Exception as exc:
+                if raw_secret and raw_secret in str(exc):
+                    raise RuntimeError(_redact_secret(str(exc), raw_secret)) from None
+                raise
             finally:
                 if owns_client:
                     await client.aclose()
@@ -514,15 +599,17 @@ class DefaultAgentToolProvider:
         *,
         http_client: httpx.AsyncClient | None = None,
         api_key_resolver: ApiKeyResolver | None = None,
+        oauth_token_resolver: OAuthTokenResolver | None = None,
     ) -> None:
         self._db = db
         self._tenant_id = tenant_id
         self._workspace_id = workspace_id
         self._http_client = http_client
         self._api_key_resolver = api_key_resolver
+        self._oauth_token_resolver = oauth_token_resolver
         self._server_tools_cache: dict[UUID, list[DynamicToolSpec]] = {}
         self._openapi_cache: dict[
-            tuple[str, UUID | None, str, str],
+            tuple[str, UUID | None, UUID | None, str, str],
             tuple[list[DynamicToolSpec], str],
         ] = {}
         self._bindings: dict[
@@ -570,7 +657,11 @@ class DefaultAgentToolProvider:
                     self._workspace_id,
                     server_id,
                 )
-                headers = _decrypt_auth_headers(server, self._tenant_id)
+                headers = await _resolve_mcp_auth_headers(
+                    server,
+                    self._tenant_id,
+                    self._oauth_token_resolver,
+                )
                 client = MCPClient(
                     transport=cast(Any, server.transport),
                     endpoint_or_command=server.endpoint_or_command,
@@ -643,6 +734,7 @@ class DefaultAgentToolProvider:
             cache_key = (
                 binding.spec_url,
                 binding.auth_api_key_id,
+                binding.oauth_connection_id,
                 binding.auth_header_name,
                 binding.auth_scheme,
             )
@@ -653,6 +745,8 @@ class DefaultAgentToolProvider:
                     auth_header_name=binding.auth_header_name,
                     auth_scheme=binding.auth_scheme,
                     api_key_resolver=self._api_key_resolver,
+                    oauth_connection_id=binding.oauth_connection_id,
+                    oauth_token_resolver=self._oauth_token_resolver,
                 )
                 try:
                     spec, base_url = await fetch_openapi_spec(
@@ -688,6 +782,7 @@ class DefaultAgentToolProvider:
                 http_spec.url,
                 tuple(sorted((str(k), str(v)) for k, v in http_spec.headers.items())),
                 http_spec.auth_api_key_id,
+                http_spec.oauth_connection_id,
                 http_spec.auth_header_name,
                 http_spec.auth_scheme,
             )
@@ -721,7 +816,11 @@ class DefaultAgentToolProvider:
             raise ValueError(f"Tool '{tool_name}' is not bound to any active MCP server.")
 
         if isinstance(binding, _McpToolBinding):
-            headers = _decrypt_auth_headers(binding.server, self._tenant_id)
+            headers = await _resolve_mcp_auth_headers(
+                binding.server,
+                self._tenant_id,
+                self._oauth_token_resolver,
+            )
             client = MCPClient(
                 transport=cast(Any, binding.server.transport),
                 endpoint_or_command=binding.server.endpoint_or_command,
@@ -744,6 +843,8 @@ class DefaultAgentToolProvider:
                 auth_header_name=binding.binding.auth_header_name,
                 auth_scheme=binding.binding.auth_scheme,
                 api_key_resolver=self._api_key_resolver,
+                oauth_connection_id=binding.binding.oauth_connection_id,
+                oauth_token_resolver=self._oauth_token_resolver,
             )
             try:
                 res = await invoke_openapi_tool(
@@ -785,6 +886,8 @@ class DefaultAgentToolProvider:
             auth_header_name=spec.auth_header_name,
             auth_scheme=spec.auth_scheme,
             api_key_resolver=self._api_key_resolver,
+            oauth_connection_id=spec.oauth_connection_id,
+            oauth_token_resolver=self._oauth_token_resolver,
         )
         if auth_headers:
             auth_keys_lower = {k.lower() for k in auth_headers}
@@ -832,6 +935,7 @@ def build_agent_tool_provider(
     *,
     http_client: httpx.AsyncClient | None = None,
     api_key_resolver: ApiKeyResolver | None = None,
+    oauth_token_resolver: OAuthTokenResolver | None = None,
 ) -> DefaultAgentToolProvider:
     """Factory creating a run-scoped DefaultAgentToolProvider."""
     return DefaultAgentToolProvider(
@@ -840,4 +944,5 @@ def build_agent_tool_provider(
         workspace_id,
         http_client=http_client,
         api_key_resolver=api_key_resolver,
+        oauth_token_resolver=oauth_token_resolver,
     )

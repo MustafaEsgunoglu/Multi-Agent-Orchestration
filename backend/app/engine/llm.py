@@ -7,8 +7,16 @@ Security & Architecture rules:
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any, Protocol
+
+
+@dataclass(frozen=True, slots=True)
+class LLMToolCall:
+    id: str
+    name: str
+    arguments: dict[str, Any]
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,6 +27,55 @@ class LLMCallResult:
     completion_tokens: int
     total_tokens: int
     estimated_cost_usd: float
+    tool_calls: tuple[LLMToolCall, ...] = ()
+
+
+def _parse_tool_calls(raw_tool_calls: Any) -> tuple[LLMToolCall, ...]:
+    """Normalize LiteLLM/OpenAI SDK tool call objects or dicts into LLMToolCall tuples."""
+    if not raw_tool_calls:
+        return ()
+
+    parsed: list[LLMToolCall] = []
+    for entry in raw_tool_calls:
+        if isinstance(entry, dict):
+            call_id = str(entry.get("id") or "")
+            fn = entry.get("function") or {}
+            if isinstance(fn, dict):
+                name = str(fn.get("name") or "")
+                raw_args = fn.get("arguments")
+            else:
+                name = str(getattr(fn, "name", "") or "")
+                raw_args = getattr(fn, "arguments", None)
+        else:
+            call_id = str(getattr(entry, "id", "") or "")
+            fn = getattr(entry, "function", None)
+            if isinstance(fn, dict):
+                name = str(fn.get("name") or "")
+                raw_args = fn.get("arguments")
+            else:
+                name = str(getattr(fn, "name", "") or "")
+                raw_args = getattr(fn, "arguments", None)
+
+        if not name:
+            continue
+
+        if isinstance(raw_args, dict):
+            arguments = raw_args
+        elif raw_args is None or raw_args == "":
+            arguments = {}
+        elif isinstance(raw_args, str):
+            try:
+                decoded = json.loads(raw_args)
+            except (json.JSONDecodeError, ValueError):
+                arguments = {"_raw": raw_args}
+            else:
+                arguments = decoded if isinstance(decoded, dict) else {"_raw": raw_args}
+        else:
+            arguments = {"_raw": str(raw_args)}
+
+        parsed.append(LLMToolCall(id=call_id, name=name, arguments=arguments))
+
+    return tuple(parsed)
 
 
 class LLMClient(Protocol):
@@ -27,10 +84,12 @@ class LLMClient(Protocol):
         *,
         provider: str,
         model: str,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         api_key: str | None = None,
         temperature: float = 0.2,
         max_tokens: int | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
     ) -> LLMCallResult: ...
 
 
@@ -57,10 +116,12 @@ class LiteLLMClient:
         *,
         provider: str,
         model: str,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         api_key: str | None = None,
         temperature: float = 0.2,
         max_tokens: int | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
     ) -> LLMCallResult:
         import litellm
 
@@ -72,6 +133,10 @@ class LiteLLMClient:
         }
         if max_tokens is not None:
             kwargs["max_tokens"] = max_tokens
+        if tools is not None:
+            kwargs["tools"] = tools
+        if tool_choice is not None:
+            kwargs["tool_choice"] = tool_choice
         resolved_key = api_key
         if not resolved_key and provider == "deepseek":
             from app.core.config import get_settings
@@ -83,7 +148,9 @@ class LiteLLMClient:
         response = await litellm.acompletion(**kwargs)
 
         choice = response.choices[0]
-        content = (choice.message.content or "") if choice.message else ""
+        message = choice.message
+        content = (message.content or "") if message else ""
+        tool_calls = _parse_tool_calls(getattr(message, "tool_calls", None)) if message else ()
 
         usage = getattr(response, "usage", None)
         prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
@@ -105,4 +172,5 @@ class LiteLLMClient:
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
             estimated_cost_usd=round(cost, 6),
+            tool_calls=tool_calls,
         )

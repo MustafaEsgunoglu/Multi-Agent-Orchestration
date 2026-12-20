@@ -114,6 +114,8 @@ def _redact_secrets(text: str, values: Iterable[str | None]) -> str:
 
 def _origin_of(url: str) -> tuple[str, str] | None:
     parts = urlsplit(url.strip())
+    if parts.username is not None or parts.password is not None:
+        return None
     if parts.scheme.lower() in ("http", "https") and parts.netloc:
         return (parts.scheme.lower(), parts.netloc.lower())
     return None
@@ -136,6 +138,8 @@ def validate_return_to(return_to: str | None) -> str:
         return settings.oauth_frontend_return_url
 
     cleaned = return_to.strip()
+    if any(ord(c) < 32 or ord(c) == 127 for c in cleaned):
+        raise ValueError("Invalid return_to URL.")
     origin = _origin_of(cleaned)
     if origin is None:
         raise ValueError("Invalid return_to URL.")
@@ -303,6 +307,8 @@ async def _post_token_request(
 
     if connection.provider.strip().lower() == "notion" and client_secret:
         auth = (client_id, client_secret)
+        basic_b64 = base64.b64encode(f"{client_id}:{client_secret}".encode("utf-8")).decode("ascii")
+        secrets_to_redact.append(basic_b64)
     else:
         data["client_id"] = client_id
         if client_secret:

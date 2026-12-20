@@ -196,6 +196,8 @@ def test_validate_return_to_allows_configured_origins_and_blocks_open_redirects(
         "//evil.com/phish",
         "javascript:alert(1)",
         "http://localhost:3000.evil.com/steal",
+        "http://localhost:3000@evil.com",
+        "http://localhost:3000/\r\nX-Injected: 1",
     ):
         with pytest.raises(ValueError):
             validate_return_to(bad_url)
@@ -469,6 +471,57 @@ async def test_exchange_and_refresh_redact_secrets_and_block_ssrf(
             tenant_id=ssrf_conn.tenant_id,
             refresh_token="rt",
         )
+
+
+@pytest.mark.asyncio
+async def test_notion_basic_auth_token_error_redacts_base64_credentials() -> None:
+    tenant_id = uuid4()
+    workspace_id = uuid4()
+    basic_b64 = base64.b64encode(b"n-client-id:n-client-secret").decode("ascii")
+
+    def notion_fail(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            401,
+            text=f"invalid Authorization: Basic {basic_b64}",
+        )
+
+    conn = _make_connection(
+        tenant_id=tenant_id,
+        workspace_id=workspace_id,
+        provider="notion",
+        authorization_url="https://api.notion.com/v1/oauth/authorize",
+        token_url="https://api.notion.com/v1/oauth/token",
+        client_id="n-client-id",
+        client_secret="n-client-secret",
+        access_token="n-access",
+        refresh_token="n-refresh",
+        expires_at=datetime.now(UTC) - timedelta(seconds=10),
+    )
+    db = _FakeAsyncSession([conn])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(notion_fail)) as client:
+        with pytest.raises(RuntimeError) as exc_info:
+            await exchange_code_for_tokens(
+                connection=conn,
+                tenant_id=tenant_id,
+                code="n-code",
+                redirect_uri="http://localhost:8000/callback",
+                code_verifier="n-verifier",
+                http_client=client,
+            )
+        assert basic_b64 not in str(exc_info.value)
+
+        with pytest.raises(RuntimeError) as refresh_exc:
+            await resolve_valid_oauth_access_token(
+                db,  # type: ignore[arg-type]
+                tenant_id,
+                workspace_id,
+                conn.id,
+                http_client=client,
+            )
+        assert basic_b64 not in str(refresh_exc.value)
+        assert conn.last_error is not None
+        assert basic_b64 not in conn.last_error
 
 
 @pytest.mark.asyncio

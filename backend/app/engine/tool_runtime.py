@@ -168,6 +168,30 @@ def _redact_secret(text: str, secret: str | None) -> str:
     return text
 
 
+def _extract_header_secrets(headers: dict[str, str] | None) -> list[str]:
+    """Extract secret header values (including bare tokens after 'Bearer ')."""
+    if not headers:
+        return []
+    secrets: list[str] = []
+    for val in headers.values():
+        if not val:
+            continue
+        secrets.append(val)
+        if val.lower().startswith("bearer "):
+            bare = val[7:].strip()
+            if bare:
+                secrets.append(bare)
+    return sorted(set(secrets), key=len, reverse=True)
+
+
+def _redact_secrets_in_text(text: str, secrets: list[str]) -> str:
+    redacted = text
+    for secret in secrets:
+        if secret and secret in redacted:
+            redacted = redacted.replace(secret, "[REDACTED]")
+    return redacted
+
+
 def _redact_value(value: Any, secret: str | None) -> Any:
     if not secret:
         return value
@@ -553,7 +577,15 @@ class DefaultAgentToolProvider:
                     auth_headers=headers,
                     http_client=self._http_client,
                 )
-                tools = await client.list_tools()
+                header_secrets = _extract_header_secrets(headers)
+                try:
+                    tools = await client.list_tools()
+                except Exception as exc:
+                    msg = str(exc)
+                    redacted = _redact_secrets_in_text(msg, header_secrets)
+                    if redacted != msg:
+                        raise RuntimeError(redacted) from None
+                    raise
                 self._server_tools_cache[server_id] = tools
                 for tool in tools:
                     self._register_binding(
@@ -589,12 +621,23 @@ class DefaultAgentToolProvider:
         openapi_tools: list[AgentOpenApiToolBinding] | None = None,
         http_tools: list[AgentHttpToolSpec] | None = None,
     ) -> list[DynamicToolSpec]:
-        """Discover and merge MCP, OpenAPI, and custom HTTP tools with unique names."""
+        """Discover and merge MCP, OpenAPI, and custom HTTP tools with unique names.
+
+        Note: `allowed_tool_names` filters MCP tools only. OpenAPI bindings use their own
+        `binding.allowed_operations` filter, and explicitly configured HTTP tools are
+        always enabled.
+        """
         collected: list[DynamicToolSpec] = []
+        seen_exposed: set[str] = set()
+
+        def _append_unique(spec: DynamicToolSpec) -> None:
+            if spec.name not in seen_exposed:
+                seen_exposed.add(spec.name)
+                collected.append(spec)
+
         if mcp_server_ids:
-            collected.extend(
-                await self.list_tools(mcp_server_ids, allowed_tool_names)
-            )
+            for mcp_spec in await self.list_tools(mcp_server_ids, allowed_tool_names):
+                _append_unique(mcp_spec)
 
         for binding in openapi_tools or []:
             cache_key = (
@@ -618,9 +661,9 @@ class DefaultAgentToolProvider:
                         http_client=self._http_client,
                     )
                 except Exception as exc:
-                    raise RuntimeError(
-                        _redact_secret(str(exc), raw_secret)
-                    ) from None
+                    if raw_secret and raw_secret in str(exc):
+                        raise RuntimeError(_redact_secret(str(exc), raw_secret)) from None
+                    raise
                 tools = parse_openapi_spec(spec, base_url=base_url)
                 self._openapi_cache[cache_key] = (tools, base_url)
             else:
@@ -635,7 +678,7 @@ class DefaultAgentToolProvider:
                     op,
                     _OpenApiToolBinding(spec_tool=op, binding=binding),
                 )
-                collected.append(exposed_spec)
+                _append_unique(exposed_spec)
 
         for http_spec in http_tools or []:
             source_key = (
@@ -643,6 +686,7 @@ class DefaultAgentToolProvider:
                 http_spec.name,
                 http_spec.method.upper(),
                 http_spec.url,
+                tuple(sorted((str(k), str(v)) for k, v in http_spec.headers.items())),
                 http_spec.auth_api_key_id,
                 http_spec.auth_header_name,
                 http_spec.auth_scheme,
@@ -666,7 +710,7 @@ class DefaultAgentToolProvider:
                 raw_spec,
                 _HttpToolBinding(spec=http_spec),
             )
-            collected.append(exposed_spec)
+            _append_unique(exposed_spec)
 
         return collected
 
@@ -684,7 +728,15 @@ class DefaultAgentToolProvider:
                 auth_headers=headers,
                 http_client=self._http_client,
             )
-            return await client.call_tool(binding.remote_name, arguments)
+            header_secrets = _extract_header_secrets(headers)
+            try:
+                return await client.call_tool(binding.remote_name, arguments)
+            except Exception as exc:
+                msg = str(exc)
+                redacted = _redact_secrets_in_text(msg, header_secrets)
+                if redacted != msg:
+                    raise RuntimeError(redacted) from None
+                raise
 
         if isinstance(binding, _OpenApiToolBinding):
             auth_headers, raw_secret = await _resolve_auth_headers(
@@ -712,7 +764,7 @@ class DefaultAgentToolProvider:
         spec = binding.spec
         url = validate_http_url(spec.url)
         remaining = dict(arguments or {})
-        placeholders = _PATH_PARAM_RE.findall(url)
+        placeholders = list(dict.fromkeys(_PATH_PARAM_RE.findall(url)))
         for p_name in placeholders:
             if p_name not in remaining:
                 raise ValueError(f"Missing required path parameter '{p_name}'.")

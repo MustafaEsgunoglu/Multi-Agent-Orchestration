@@ -708,3 +708,137 @@ async def test_backward_compat_mock_provider_with_only_list_tools() -> None:
     result = await build_agent_node(node, runtime)(_initial_state())
     assert provider.called is True
     assert result["last_output"] == "Done"
+
+
+@pytest.mark.asyncio
+async def test_mcp_header_secret_redacted_on_list_and_call_errors() -> None:
+    tenant_id = uuid4()
+    workspace_id = uuid4()
+    secret = "mcp-header-secret-777"
+    server = _make_mcp_server(
+        tenant_id=tenant_id,
+        workspace_id=workspace_id,
+        endpoint="https://mcp-err.example.com/rpc",
+        auth_headers={"Authorization": f"Bearer {secret}"},
+    )
+    db = _FakeAsyncSession([server])
+
+    def fail_on_list(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"Rejected header Bearer {secret} and token {secret}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fail_on_list)) as client:
+        provider = build_agent_tool_provider(
+            db,  # type: ignore[arg-type]
+            tenant_id,
+            workspace_id,
+            http_client=client,
+        )
+        with pytest.raises(RuntimeError) as exc_info:
+            await provider.list_tools([server.id])
+        assert secret not in str(exc_info.value)
+        assert "[REDACTED]" in str(exc_info.value)
+
+    def fail_on_call(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        if body["method"] == "initialize":
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "serverInfo": {"name": "mock", "version": "1.0"},
+                    },
+                },
+            )
+        if body["method"] == "notifications/initialized":
+            return httpx.Response(202)
+        if body["method"] == "tools/list":
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "tools": [
+                            {
+                                "name": "boom",
+                                "description": "Fails",
+                                "inputSchema": {"type": "object", "properties": {}},
+                            }
+                        ]
+                    },
+                },
+            )
+        raise httpx.ConnectError(f"Call failed with {secret}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fail_on_call)) as client:
+        provider = build_agent_tool_provider(
+            db,  # type: ignore[arg-type]
+            tenant_id,
+            workspace_id,
+            http_client=client,
+        )
+        await provider.list_tools([server.id])
+        with pytest.raises(RuntimeError) as exc_info:
+            await provider.call_tool("boom", {})
+        assert secret not in str(exc_info.value)
+        assert "[REDACTED]" in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_openapi_fetch_preserves_value_error_when_no_secret_echoed() -> None:
+    provider = build_agent_tool_provider(
+        _FakeAsyncSession([]),  # type: ignore[arg-type]
+        uuid4(),
+        uuid4(),
+    )
+    binding = AgentOpenApiToolBinding(spec_url="file:///etc/passwd")
+    with pytest.raises(ValueError, match="Unsupported or invalid URL"):
+        await provider.list_agent_tools([], openapi_tools=[binding])
+
+
+@pytest.mark.asyncio
+async def test_http_tools_disambiguate_by_static_headers_and_dedupe_collected() -> None:
+    seen: list[tuple[str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((str(request.url), request.headers.get("x-tenant-mode")))
+        return httpx.Response(200, json={"ok": True})
+
+    spec_a = AgentHttpToolSpec(
+        name="fetch_org",
+        description="Fetch org A",
+        method="GET",
+        url="https://api.example.com/orgs/{org}/repos/{org}",
+        headers={"X-Tenant-Mode": "alpha"},
+    )
+    spec_b = AgentHttpToolSpec(
+        name="fetch_org",
+        description="Fetch org B",
+        method="GET",
+        url="https://api.example.com/orgs/{org}/repos/{org}",
+        headers={"X-Tenant-Mode": "beta"},
+    )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = build_agent_tool_provider(
+            _FakeAsyncSession([]),  # type: ignore[arg-type]
+            uuid4(),
+            uuid4(),
+            http_client=client,
+        )
+        # Include spec_a twice to verify `collected` is deduplicated.
+        specs = await provider.list_agent_tools([], http_tools=[spec_a, spec_a, spec_b])
+        assert [s.name for s in specs] == ["fetch_org", "fetch_org__2"]
+
+        await provider.call_tool("fetch_org", {"org": "acme"})
+        await provider.call_tool("fetch_org__2", {"org": "globex"})
+
+    assert seen == [
+        ("https://api.example.com/orgs/acme/repos/acme", "alpha"),
+        ("https://api.example.com/orgs/globex/repos/globex", "beta"),
+    ]
+

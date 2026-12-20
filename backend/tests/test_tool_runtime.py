@@ -148,6 +148,21 @@ async def test_tool_executor_mcp_decrypts_headers_and_does_not_leak_secret() -> 
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
+        if body["method"] == "initialize":
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "serverInfo": {"name": "mock-mcp", "version": "1.0"},
+                    },
+                },
+            )
+        if body["method"] == "notifications/initialized":
+            return httpx.Response(202)
         captured_requests.append(
             (str(request.url), request.headers.get("authorization", ""), body)
         )
@@ -402,6 +417,21 @@ async def test_default_agent_tool_provider_caches_filters_and_routes_calls() -> 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal list_calls
         body = json.loads(request.content.decode("utf-8"))
+        if body["method"] == "initialize":
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "serverInfo": {"name": "mock-mcp", "version": "1.0"},
+                    },
+                },
+            )
+        if body["method"] == "notifications/initialized":
+            return httpx.Response(202)
         if body["method"] == "tools/list":
             list_calls += 1
             return httpx.Response(

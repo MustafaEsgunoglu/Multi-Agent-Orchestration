@@ -49,6 +49,18 @@ class Settings(BaseSettings):
     deepseek_api_key: str | None = None
     openai_api_key: str | None = None
 
+    # OAuth2 + PKCE Connection Hub
+    oauth_callback_base_url: str = "http://localhost:8000"
+    oauth_frontend_return_url: str = "http://localhost:3000"
+    oauth_google_client_id: str | None = None
+    oauth_google_client_secret: str | None = None
+    oauth_github_client_id: str | None = None
+    oauth_github_client_secret: str | None = None
+    oauth_slack_client_id: str | None = None
+    oauth_slack_client_secret: str | None = None
+    oauth_notion_client_id: str | None = None
+    oauth_notion_client_secret: str | None = None
+
 
 @lru_cache
 def get_settings() -> Settings:

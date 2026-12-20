@@ -29,6 +29,36 @@ class DynamicToolSpec:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+_DISALLOWED_STDIO_TOKENS = (";", "&&", "||", "|", "`", "$(")
+
+
+def validate_stdio_command(command: str) -> list[str]:
+    """Validate and parse a stdio MCP command against safety and tenant policy."""
+    cleaned = command.strip()
+    if not cleaned:
+        raise ValueError("Empty stdio MCP command.")
+
+    for token in _DISALLOWED_STDIO_TOKENS:
+        if token in cleaned:
+            raise ValueError(f"Disallowed shell token {token!r} in stdio MCP command.")
+
+    args = shlex.split(cleaned)
+    if not args:
+        raise ValueError("Empty stdio MCP command.")
+
+    settings = get_settings()
+    if settings.app_env not in ("development", "test") and not settings.allow_stdio_mcp:
+        raise ValueError("stdio MCP transport is disabled outside development/test.")
+
+    if settings.allowed_stdio_commands:
+        allowed = {cmd.strip().lower() for cmd in settings.allowed_stdio_commands if cmd.strip()}
+        binary_name = args[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if binary_name not in allowed:
+            raise ValueError(f"stdio MCP command binary {binary_name!r} is not in the allowlist.")
+
+    return args
+
+
 def validate_http_url(url: str) -> str:
     """Validate that a URL uses http:// or https:// with a non-empty host."""
     cleaned = url.strip()
@@ -443,9 +473,7 @@ class MCPClient:
         return response.json()
 
     async def _rpc_stdio(self, method: str, params: dict[str, Any] | None = None) -> Any:
-        args = shlex.split(self.endpoint_or_command)
-        if not args:
-            raise ValueError("Empty stdio MCP command.")
+        args = validate_stdio_command(self.endpoint_or_command)
 
         proc = await asyncio.create_subprocess_exec(
             *args,

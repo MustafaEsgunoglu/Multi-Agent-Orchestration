@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     # Execution Safety Guardrails
     default_recursion_limit: int = 25
     max_recursion_limit: int = 50
+    allow_stdio_mcp: bool = False
+    allowed_stdio_commands: list[str] = Field(default_factory=list)
 
     # Observability (Optional: Langfuse Cloud)
     langfuse_public_key: str | None = None

@@ -17,7 +17,12 @@ from app.core.crypto import encrypt_secret
 from app.core.tenant import TenantContext, get_current_tenant_context
 from app.db.models import McpServer
 from app.db.rls import get_tenant_db
-from app.engine.mcp_client import MCPClient, fetch_openapi_spec, parse_openapi_spec
+from app.engine.mcp_client import (
+    MCPClient,
+    fetch_openapi_spec,
+    parse_openapi_spec,
+    validate_stdio_command,
+)
 from app.engine.tool_runtime import _decrypt_auth_headers, _load_active_mcp_server
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
@@ -69,6 +74,15 @@ async def register_mcp_server(
     ctx: TenantContext = Depends(get_current_tenant_context),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> McpServerResponse:
+    if payload.transport == "stdio":
+        try:
+            validate_stdio_command(payload.endpoint_or_command)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from None
+
     encrypted_headers = (
         encrypt_secret(json.dumps(payload.auth_headers), aad=str(ctx.tenant_id))
         if payload.auth_headers
@@ -123,6 +137,23 @@ async def update_mcp_server(
     )
     if server is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="MCP server not found.")
+
+    effective_transport = payload.transport if payload.transport is not None else server.transport
+    effective_command = (
+        payload.endpoint_or_command
+        if payload.endpoint_or_command is not None
+        else server.endpoint_or_command
+    )
+    if effective_transport == "stdio" and (
+        payload.transport is not None or payload.endpoint_or_command is not None
+    ):
+        try:
+            validate_stdio_command(effective_command)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from None
 
     if payload.name is not None:
         server.name = payload.name

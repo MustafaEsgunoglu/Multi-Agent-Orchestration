@@ -136,6 +136,19 @@ async def test_fetch_openapi_spec_rejects_non_dict_json() -> None:
             await fetch_openapi_spec("https://example.com/openapi.json", http_client=client)
 
 
+@pytest.mark.asyncio
+async def test_fetch_openapi_spec_rejects_non_http_server_url() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"openapi": "3.0.3", "servers": [{"url": "ftp://evil.example"}], "paths": {}},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ValueError, match="Unsupported or invalid URL"):
+            await fetch_openapi_spec("https://example.com/openapi.json", http_client=client)
+
+
 def test_dynamic_tool_to_openai_schema() -> None:
     tool = DynamicToolSpec(
         name="search_docs",

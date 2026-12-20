@@ -75,6 +75,7 @@ async def fetch_openapi_spec(
     else:
         resolved_base_url = f"{parts.scheme}://{parts.netloc}"
 
+    resolved_base_url = validate_http_url(resolved_base_url)
     return spec, resolved_base_url
 
 
@@ -262,6 +263,7 @@ class MCPClient:
         }
         owns_client = self._http_client is None
         client = self._http_client or httpx.AsyncClient(timeout=self._timeout)
+        should_fallback = False
         try:
             response = await client.post(
                 self.endpoint_or_command,
@@ -269,15 +271,20 @@ class MCPClient:
                 headers=headers,
             )
             if response.status_code in (405, 404, 400):
-                return await self._rpc_legacy_sse(method, params)
-            response.raise_for_status()
-            data = self._parse_json_or_sse_response(response)
-            if "error" in data and data["error"] is not None:
-                raise RuntimeError(f"MCP error: {data['error']}")
-            return data.get("result", {})
+                should_fallback = True
+            else:
+                response.raise_for_status()
+                data = self._parse_json_or_sse_response(response)
+                if "error" in data and data["error"] is not None:
+                    raise RuntimeError(f"MCP error: {data['error']}")
+                return data.get("result", {})
         finally:
             if owns_client:
                 await client.aclose()
+
+        if should_fallback:
+            return await self._rpc_legacy_sse(method, params)
+        return {}
 
     async def _rpc_legacy_sse(self, method: str, params: dict[str, Any] | None = None) -> Any:
         sse_headers = {
@@ -300,7 +307,6 @@ class MCPClient:
                 response.raise_for_status()
                 line_iter = response.aiter_lines()
                 current_event: str | None = None
-                messages_url: str | None = None
 
                 async def _read_endpoint() -> str:
                     nonlocal current_event
@@ -362,7 +368,10 @@ class MCPClient:
                     target_resp.raise_for_status()
 
                 if target_resp.status_code == 200 and target_resp.content:
-                    data = self._parse_json_or_sse_response(target_resp)
+                    try:
+                        data = self._parse_json_or_sse_response(target_resp)
+                    except ValueError:
+                        data = None
                     if isinstance(data, dict) and (
                         str(data.get("id")) == str(req_id) or "result" in data or "error" in data
                     ):

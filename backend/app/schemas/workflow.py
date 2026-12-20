@@ -52,6 +52,28 @@ class SupervisorNodeData(BaseNodeData, LLMConfigMixin):
     managed_agent_ids: list[str] = Field(default_factory=list)
 
 
+class AgentOpenApiToolBinding(BaseModel):
+    spec_url: str = Field(min_length=1, max_length=2000)
+    auth_api_key_id: UUID | None = None
+    auth_header_name: str = Field(default="Authorization", min_length=1, max_length=100)
+    auth_scheme: Literal["bearer", "raw", "none"] = "bearer"
+    allowed_operations: list[str] = Field(default_factory=list)
+
+
+class AgentHttpToolSpec(BaseModel):
+    name: str = Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
+    description: str = Field(min_length=1, max_length=500)
+    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"] = "GET"
+    url: str = Field(min_length=1, max_length=2000)
+    headers: dict[str, str] = Field(default_factory=dict)
+    auth_api_key_id: UUID | None = None
+    auth_header_name: str = Field(default="Authorization", min_length=1, max_length=100)
+    auth_scheme: Literal["bearer", "raw", "none"] = "bearer"
+    parameters_schema: dict[str, Any] = Field(
+        default_factory=lambda: {"type": "object", "properties": {}}
+    )
+
+
 class AgentNodeData(BaseNodeData, LLMConfigMixin):
     system_prompt: str = Field(
         default="You are a helpful specialist AI agent.",
@@ -60,6 +82,8 @@ class AgentNodeData(BaseNodeData, LLMConfigMixin):
     )
     tool_ids: list[str] = Field(default_factory=list)
     mcp_server_ids: list[UUID] = Field(default_factory=list)
+    openapi_tools: list[AgentOpenApiToolBinding] = Field(default_factory=list)
+    http_tools: list[AgentHttpToolSpec] = Field(default_factory=list)
     rag_enabled: bool = False
     rag_top_k: int = Field(default=5, ge=1, le=20)
     rag_collection_ids: list[UUID] = Field(default_factory=list)

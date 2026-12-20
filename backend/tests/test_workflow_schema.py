@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from app.schemas.workflow import ToolNodeData, WorkflowDefinition
+from app.schemas.workflow import AgentNodeData, ToolNodeData, WorkflowDefinition
 
 
 def _sample_multi_agent_workflow() -> dict:
@@ -137,3 +137,87 @@ def test_tool_node_data_auth_fields_defaults_and_custom_values() -> None:
 
     with pytest.raises(ValidationError):
         ToolNodeData(label="Bad Scheme", tool_kind="http", auth_scheme="basic")  # type: ignore[arg-type]
+
+
+def test_agent_node_defaults_openapi_and_http_tools_to_empty() -> None:
+    wf = WorkflowDefinition.model_validate(_sample_multi_agent_workflow())
+    agent = next(node for node in wf.nodes if node.id == "agent_research")
+    assert agent.type == "agent"
+    assert agent.data.openapi_tools == []
+    assert agent.data.http_tools == []
+
+
+def test_agent_node_valid_openapi_and_http_tools() -> None:
+    key_id = uuid4()
+    raw = _sample_multi_agent_workflow()
+    agent_node = next(node for node in raw["nodes"] if node["id"] == "agent_research")
+    agent_node["data"]["openapi_tools"] = [
+        {
+            "spec_url": "https://api.example.com/openapi.json",
+            "auth_api_key_id": str(key_id),
+        }
+    ]
+    agent_node["data"]["http_tools"] = [
+        {
+            "name": "get_user_by_id",
+            "description": "Fetch a user record by ID",
+            "url": "https://api.example.com/users/{id}",
+            "headers": {"X-Trace": "1"},
+            "auth_api_key_id": str(key_id),
+            "auth_header_name": "X-API-Key",
+            "auth_scheme": "raw",
+        }
+    ]
+
+    wf = WorkflowDefinition.model_validate(raw)
+    agent = next(node for node in wf.nodes if node.id == "agent_research")
+    assert agent.type == "agent"
+
+    assert len(agent.data.openapi_tools) == 1
+    oa = agent.data.openapi_tools[0]
+    assert oa.spec_url == "https://api.example.com/openapi.json"
+    assert oa.auth_api_key_id == key_id
+    assert oa.auth_header_name == "Authorization"
+    assert oa.auth_scheme == "bearer"
+    assert oa.allowed_operations == []
+
+    assert len(agent.data.http_tools) == 1
+    ht = agent.data.http_tools[0]
+    assert ht.name == "get_user_by_id"
+    assert ht.description == "Fetch a user record by ID"
+    assert ht.method == "GET"
+    assert ht.url == "https://api.example.com/users/{id}"
+    assert ht.headers == {"X-Trace": "1"}
+    assert ht.auth_api_key_id == key_id
+    assert ht.auth_header_name == "X-API-Key"
+    assert ht.auth_scheme == "raw"
+    assert ht.parameters_schema == {"type": "object", "properties": {}}
+
+
+def test_agent_node_invalid_http_tool_name_rejected() -> None:
+    with pytest.raises(ValidationError):
+        AgentNodeData(
+            label="Bad Tool Name Agent",
+            http_tools=[
+                {
+                    "name": "get user!",
+                    "description": "Invalid name with space and symbol",
+                    "url": "https://api.example.com/users",
+                }
+            ],
+        )
+
+
+def test_agent_node_unsupported_http_tool_method_rejected() -> None:
+    with pytest.raises(ValidationError):
+        AgentNodeData(
+            label="Bad Method Agent",
+            http_tools=[
+                {
+                    "name": "trace_users",
+                    "description": "Unsupported HTTP method",
+                    "method": "TRACE",
+                    "url": "https://api.example.com/users",
+                }
+            ],
+        )

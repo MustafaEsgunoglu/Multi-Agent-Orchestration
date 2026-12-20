@@ -52,6 +52,30 @@ export const SupervisorNodeDataSchema = BaseNodeDataSchema.merge(LLMConfigSchema
   managed_agent_ids: z.array(z.string()).default([]),
 });
 
+export const AgentOpenApiToolBindingSchema = z.object({
+  spec_url: z.string().min(1).max(2000),
+  auth_api_key_id: z.string().uuid().nullable().optional(),
+  auth_header_name: z.string().min(1).max(100).default("Authorization"),
+  auth_scheme: z.enum(["bearer", "raw", "none"]).default("bearer"),
+  allowed_operations: z.array(z.string()).default([]),
+});
+
+export const AgentHttpToolSpecSchema = z.object({
+  name: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[a-zA-Z0-9_-]+$/, "Tool name must be alphanumeric, '_' or '-'"),
+  description: z.string().min(1).max(500),
+  method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).default("GET"),
+  url: z.string().min(1).max(2000),
+  headers: z.record(z.string()).default({}),
+  auth_api_key_id: z.string().uuid().nullable().optional(),
+  auth_header_name: z.string().min(1).max(100).default("Authorization"),
+  auth_scheme: z.enum(["bearer", "raw", "none"]).default("bearer"),
+  parameters_schema: z.record(z.unknown()).default({ type: "object", properties: {} }),
+});
+
 export const AgentNodeDataSchema = BaseNodeDataSchema.merge(LLMConfigSchema).extend({
   system_prompt: z
     .string()
@@ -60,6 +84,8 @@ export const AgentNodeDataSchema = BaseNodeDataSchema.merge(LLMConfigSchema).ext
     .default("You are a helpful specialist AI agent."),
   tool_ids: z.array(z.string()).default([]),
   mcp_server_ids: z.array(z.string().uuid()).default([]),
+  openapi_tools: z.array(AgentOpenApiToolBindingSchema).default([]),
+  http_tools: z.array(AgentHttpToolSpecSchema).default([]),
   rag_enabled: z.boolean().default(false),
   rag_collection_ids: z.array(z.string().uuid()).default([]),
   rag_top_k: z.number().int().min(1).max(20).default(5),
@@ -151,6 +177,8 @@ export const WorkflowDefinitionSchema = z
   })
   .strict();
 
+export type AgentOpenApiToolBinding = z.infer<typeof AgentOpenApiToolBindingSchema>;
+export type AgentHttpToolSpec = z.infer<typeof AgentHttpToolSpecSchema>;
 export type WorkflowNodeType = WorkflowNode["type"];
 export type WorkflowNode = z.infer<typeof WorkflowNodeSchema>;
 export type WorkflowEdge = z.infer<typeof WorkflowEdgeSchema>;

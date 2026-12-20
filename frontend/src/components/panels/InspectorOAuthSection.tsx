@@ -1,7 +1,7 @@
 "use client";
 
 import { ExternalLink, Plus, RefreshCw, ShieldCheck, X } from "lucide-react";
-import { type FormEvent, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 
 import type { OAuthProvider, OAuthProviderPresetRecord } from "@/lib/api";
 import { useIntegrationsStore } from "@/stores/integrationsStore";
@@ -159,8 +159,7 @@ export function InspectorOAuthSection(props: {
     setFormError(null);
   }
 
-  async function handleQuickAdd(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
+  async function handleQuickAdd() {
     const trimmedName = name.trim();
     if (!trimmedName) {
       setFormError("Connection name is required.");
@@ -363,8 +362,7 @@ export function InspectorOAuthSection(props: {
       )}
 
       {showForm && (
-        <form
-          onSubmit={(e) => void handleQuickAdd(e)}
+        <div
           className="space-y-2 rounded-md border border-emerald-500/30 bg-slate-950/80 p-2.5"
         >
           {formError && (
@@ -484,8 +482,9 @@ export function InspectorOAuthSection(props: {
 
           <div className="flex items-center gap-1.5 pt-0.5">
             <button
-              type="submit"
+              type="button"
               disabled={submitting}
+              onClick={() => void handleQuickAdd()}
               className="flex-1 rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
             >
               {submitting ? "Creating..." : "Create & Select"}
@@ -499,7 +498,7 @@ export function InspectorOAuthSection(props: {
               Cancel
             </button>
           </div>
-        </form>
+        </div>
       )}
     </div>
   );

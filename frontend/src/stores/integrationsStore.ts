@@ -179,7 +179,10 @@ export const useIntegrationsStore = create<IntegrationsStoreState>((set) => ({
       set({ error: message });
       throw err;
     } finally {
-      set({ discoveringServerId: null });
+      set((state) => ({
+        discoveringServerId:
+          state.discoveringServerId === serverId ? null : state.discoveringServerId,
+      }));
     }
   },
 }));

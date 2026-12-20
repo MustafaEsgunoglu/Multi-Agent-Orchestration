@@ -84,6 +84,7 @@ export function InspectorKeySection({
       return;
     }
 
+    setSecretKey("");
     setSubmitting(true);
     setError(null);
     try {
@@ -92,7 +93,6 @@ export function InspectorKeySection({
         provider,
         api_key: trimmedSecret,
       });
-      setSecretKey("");
       setKeyName("");
       setShowForm(false);
       onSelectKey(created.id);

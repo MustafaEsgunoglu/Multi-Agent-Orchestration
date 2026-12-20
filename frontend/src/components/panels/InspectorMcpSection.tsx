@@ -117,6 +117,7 @@ export function InspectorMcpSection(props: InspectorMcpSectionProps) {
           }
         : undefined;
 
+    setAuthSecret("");
     setAddingServer(true);
     setAddError(null);
     try {
@@ -126,7 +127,6 @@ export function InspectorMcpSection(props: InspectorMcpSectionProps) {
         endpoint_or_command: trimmedEndpoint,
         ...(authHeaders ? { auth_headers: authHeaders } : {}),
       });
-      setAuthSecret("");
       resetAddForm();
       setShowAddForm(false);
       if (props.mode === "multi") {
@@ -152,6 +152,7 @@ export function InspectorMcpSection(props: InspectorMcpSectionProps) {
       return;
     }
 
+    setEditSecret("");
     setSavingKey(true);
     setEditKeyError(null);
     try {
@@ -161,7 +162,6 @@ export function InspectorMcpSection(props: InspectorMcpSectionProps) {
             editScheme === "bearer" ? `Bearer ${trimmedSecret}` : trimmedSecret,
         },
       });
-      setEditSecret("");
       closeEditKey();
     } catch (err) {
       setEditKeyError(err instanceof Error ? err.message : "Failed to update auth key");

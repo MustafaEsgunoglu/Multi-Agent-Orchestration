@@ -180,6 +180,8 @@ export const RESEARCH_PIPELINE_WORKFLOW: WorkflowDefinition = {
         static_params: { top_k: 6 },
         rag_collection_ids: [],
         rag_top_k: 6,
+        auth_header_name: "Authorization",
+        auth_scheme: "bearer",
       },
     },
     {

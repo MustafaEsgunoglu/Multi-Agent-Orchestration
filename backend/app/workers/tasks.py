@@ -188,7 +188,11 @@ async def _execute_workflow_bg(
             api_key_resolver=resolve_key,
             rag_retriever=rag_retriever,
             tool_executor=build_tool_executor(
-                db, tenant_id, workspace_id, rag_retriever=rag_retriever
+                db,
+                tenant_id,
+                workspace_id,
+                rag_retriever=rag_retriever,
+                api_key_resolver=resolve_key,
             ),
             agent_tool_provider=build_agent_tool_provider(
                 db, tenant_id, workspace_id

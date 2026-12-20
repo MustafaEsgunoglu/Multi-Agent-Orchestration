@@ -426,6 +426,7 @@ export function NodeInspector() {
                 </div>
 
                 <InspectorKeySection
+                  key={`${selected.id}-key`}
                   label="LLM API Key"
                   selectedKeyId={
                     typeof selected.data.api_key_id === "string" ? selected.data.api_key_id : null
@@ -502,6 +503,7 @@ export function NodeInspector() {
                 </div>
 
                 <InspectorMcpSection
+                  key={`${selected.id}-mcp`}
                   mode="multi"
                   selectedServerIds={selectedMcpServerIds}
                   selectedToolIds={selectedToolIds}
@@ -549,6 +551,7 @@ export function NodeInspector() {
 
                 {String(selected.data.tool_kind || "mcp") === "mcp" && (
                   <InspectorMcpSection
+                    key={`${selected.id}-tool-mcp`}
                     mode="single"
                     selectedServerId={
                       typeof selected.data.mcp_server_id === "string"
@@ -669,6 +672,7 @@ export function NodeInspector() {
                     )}
 
                     <InspectorKeySection
+                      key={`${selected.id}-tool-key`}
                       label="API Auth Key"
                       selectedKeyId={
                         typeof selected.data.auth_api_key_id === "string"
@@ -689,12 +693,23 @@ export function NodeInspector() {
                         <input
                           type="text"
                           disabled={isLinked}
-                          value={String(selected.data.auth_header_name || "Authorization")}
+                          value={
+                            typeof selected.data.auth_header_name === "string"
+                              ? selected.data.auth_header_name
+                              : "Authorization"
+                          }
                           onChange={(e) =>
                             updateNodeData(selected.id, {
-                              auth_header_name: e.target.value || "Authorization",
+                              auth_header_name: e.target.value,
                             })
                           }
+                          onBlur={(e) => {
+                            if (!e.target.value.trim()) {
+                              updateNodeData(selected.id, {
+                                auth_header_name: "Authorization",
+                              });
+                            }
+                          }}
                           className={`w-full rounded-md border px-2.5 py-1.5 font-mono focus:outline-none ${lockedInputClass}`}
                         />
                       </div>

@@ -12,14 +12,21 @@ import Link from "next/link";
 import { type FormEvent, useEffect, useState } from "react";
 
 import { isPoolNodeType } from "@/components/canvas/nodeMeta";
+import { InspectorKeySection } from "@/components/panels/InspectorKeySection";
+import { InspectorMcpSection } from "@/components/panels/InspectorMcpSection";
 import { PoolNodeModal } from "@/components/panels/PoolNodeModal";
-import { getStoredToken } from "@/lib/api";
+import {
+  type DiscoveredToolRecord,
+  getStoredToken,
+  previewOpenApiTools,
+} from "@/lib/api";
 import {
   PROVIDER_LABELS,
   PROVIDER_MODELS,
   TOOL_KINDS,
   getCollectionColorMeta,
 } from "@/lib/uiConstants";
+import { useIntegrationsStore } from "@/stores/integrationsStore";
 import { useKnowledgeStore } from "@/stores/knowledgeStore";
 import { useNodePoolStore } from "@/stores/nodePoolStore";
 import { useWorkflowStore } from "@/stores/workflowStore";
@@ -39,6 +46,8 @@ export function NodeInspector() {
   const createItem = useNodePoolStore((s) => s.createItem);
   const collections = useKnowledgeStore((s) => s.collections);
   const fetchCollections = useKnowledgeStore((s) => s.fetchCollections);
+  const fetchApiKeys = useIntegrationsStore((s) => s.fetchApiKeys);
+  const fetchMcpServers = useIntegrationsStore((s) => s.fetchMcpServers);
 
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [hasToken, setHasToken] = useState(false);
@@ -48,18 +57,25 @@ export function NodeInspector() {
   const [saveTags, setSaveTags] = useState("");
   const [savingToPool, setSavingToPool] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [previewingOpenApi, setPreviewingOpenApi] = useState(false);
+  const [openApiPreviewTools, setOpenApiPreviewTools] = useState<DiscoveredToolRecord[]>([]);
+  const [openApiPreviewError, setOpenApiPreviewError] = useState<string | null>(null);
 
   useEffect(() => {
     if (getStoredToken()) {
       void fetchCollections();
+      void fetchApiKeys();
+      void fetchMcpServers();
     }
-  }, [fetchCollections]);
+  }, [fetchCollections, fetchApiKeys, fetchMcpServers]);
 
   useEffect(() => {
     setHasToken(Boolean(getStoredToken()));
     setShowSaveForm(false);
     setSaveError(null);
     setEditModalOpen(false);
+    setOpenApiPreviewTools([]);
+    setOpenApiPreviewError(null);
   }, [selectedNodeId]);
 
   const selected = nodes.find((n) => n.id === selectedNodeId);
@@ -87,6 +103,45 @@ export function NodeInspector() {
   const selectedCollectionIds = Array.isArray(selected?.data.rag_collection_ids)
     ? selected.data.rag_collection_ids.filter((id): id is string => typeof id === "string")
     : [];
+
+  const selectedMcpServerIds = Array.isArray(selected?.data.mcp_server_ids)
+    ? selected.data.mcp_server_ids.filter((id): id is string => typeof id === "string")
+    : [];
+
+  const selectedToolIds = Array.isArray(selected?.data.tool_ids)
+    ? selected.data.tool_ids.filter((id): id is string => typeof id === "string")
+    : [];
+
+  const selectedStaticParams =
+    selected?.data.static_params &&
+    typeof selected.data.static_params === "object" &&
+    !Array.isArray(selected.data.static_params)
+      ? (selected.data.static_params as Record<string, unknown>)
+      : {};
+
+  async function handlePreviewOpenApi() {
+    const specUrl =
+      typeof selected?.data.openapi_spec_url === "string"
+        ? selected.data.openapi_spec_url.trim()
+        : "";
+    if (!specUrl) {
+      setOpenApiPreviewError("Enter an OpenAPI spec URL first.");
+      return;
+    }
+    setPreviewingOpenApi(true);
+    setOpenApiPreviewError(null);
+    try {
+      const result = await previewOpenApiTools({ spec_url: specUrl });
+      setOpenApiPreviewTools(result.tools);
+    } catch (err) {
+      setOpenApiPreviewError(
+        err instanceof Error ? err.message : "Failed to preview OpenAPI operations",
+      );
+      setOpenApiPreviewTools([]);
+    } finally {
+      setPreviewingOpenApi(false);
+    }
+  }
 
   function toggleCollectionId(collectionId: string) {
     if (!selected || isLinked) return;
@@ -370,6 +425,17 @@ export function NodeInspector() {
                   </div>
                 </div>
 
+                <InspectorKeySection
+                  label="LLM API Key"
+                  selectedKeyId={
+                    typeof selected.data.api_key_id === "string" ? selected.data.api_key_id : null
+                  }
+                  defaultProvider={currentProvider}
+                  disabled={isLinked}
+                  hasToken={hasToken}
+                  onSelectKey={(id) => updateNodeData(selected.id, { api_key_id: id })}
+                />
+
                 {selected.type !== "router" && (
                   <div>
                     <label className="mb-1 block font-medium text-slate-300">System Prompt</label>
@@ -388,47 +454,62 @@ export function NodeInspector() {
             )}
 
             {selected.type === "agent" && (
-              <div
-                className={`rounded-lg border border-slate-800 bg-slate-900/70 p-3 ${
-                  isLinked ? "opacity-75" : ""
-                }`}
-              >
-                <label className="flex items-center justify-between font-medium text-slate-200">
-                  <span>Enable pgvector RAG</span>
-                  <input
-                    type="checkbox"
-                    disabled={isLinked}
-                    checked={Boolean(selected.data.rag_enabled)}
-                    onChange={(e) =>
-                      updateNodeData(selected.id, { rag_enabled: e.target.checked })
-                    }
-                    className="h-4 w-4 accent-emerald-500 disabled:cursor-not-allowed"
-                  />
-                </label>
-                {selected.data.rag_enabled && (
-                  <div className="mt-2">
-                    <label className="mb-1 block text-[11px] text-slate-400">Top-K Chunks</label>
+              <div className="space-y-3">
+                <div
+                  className={`rounded-lg border border-slate-800 bg-slate-900/70 p-3 ${
+                    isLinked ? "opacity-75" : ""
+                  }`}
+                >
+                  <label className="flex items-center justify-between font-medium text-slate-200">
+                    <span>Enable pgvector RAG</span>
                     <input
-                      type="number"
-                      min={1}
-                      max={20}
+                      type="checkbox"
                       disabled={isLinked}
-                      value={Number(selected.data.rag_top_k ?? 5)}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        updateNodeData(selected.id, {
-                          rag_top_k: Math.max(1, Math.min(20, Number.isNaN(val) ? 5 : Math.round(val))),
-                        });
-                      }}
-                      className={`w-full rounded border px-2.5 py-1 focus:outline-none ${
-                        isLinked
-                          ? "cursor-not-allowed border-slate-800 bg-slate-950/60 text-slate-400"
-                          : "border-slate-700 bg-slate-950 text-slate-100"
-                      }`}
+                      checked={Boolean(selected.data.rag_enabled)}
+                      onChange={(e) =>
+                        updateNodeData(selected.id, { rag_enabled: e.target.checked })
+                      }
+                      className="h-4 w-4 accent-emerald-500 disabled:cursor-not-allowed"
                     />
-                    {renderAuthorizedCollectionsSection()}
-                  </div>
-                )}
+                  </label>
+                  {selected.data.rag_enabled && (
+                    <div className="mt-2">
+                      <label className="mb-1 block text-[11px] text-slate-400">Top-K Chunks</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        disabled={isLinked}
+                        value={Number(selected.data.rag_top_k ?? 5)}
+                        onChange={(e) => {
+                          const val = Number(e.target.value);
+                          updateNodeData(selected.id, {
+                            rag_top_k: Math.max(
+                              1,
+                              Math.min(20, Number.isNaN(val) ? 5 : Math.round(val)),
+                            ),
+                          });
+                        }}
+                        className={`w-full rounded border px-2.5 py-1 focus:outline-none ${
+                          isLinked
+                            ? "cursor-not-allowed border-slate-800 bg-slate-950/60 text-slate-400"
+                            : "border-slate-700 bg-slate-950 text-slate-100"
+                        }`}
+                      />
+                      {renderAuthorizedCollectionsSection()}
+                    </div>
+                  )}
+                </div>
+
+                <InspectorMcpSection
+                  mode="multi"
+                  selectedServerIds={selectedMcpServerIds}
+                  selectedToolIds={selectedToolIds}
+                  disabled={isLinked}
+                  hasToken={hasToken}
+                  onChangeServers={(ids) => updateNodeData(selected.id, { mcp_server_ids: ids })}
+                  onChangeTools={(names) => updateNodeData(selected.id, { tool_ids: names })}
+                />
               </div>
             )}
 
@@ -465,6 +546,178 @@ export function NodeInspector() {
                     className={`w-full rounded-md border px-3 py-1.5 font-mono focus:outline-none ${lockedInputClass}`}
                   />
                 </div>
+
+                {String(selected.data.tool_kind || "mcp") === "mcp" && (
+                  <InspectorMcpSection
+                    mode="single"
+                    selectedServerId={
+                      typeof selected.data.mcp_server_id === "string"
+                        ? selected.data.mcp_server_id
+                        : null
+                    }
+                    operationName={
+                      typeof selected.data.operation_name === "string"
+                        ? selected.data.operation_name
+                        : null
+                    }
+                    disabled={isLinked}
+                    hasToken={hasToken}
+                    onChangeServer={(id) => updateNodeData(selected.id, { mcp_server_id: id })}
+                    onChangeOperation={(name) =>
+                      updateNodeData(selected.id, { operation_name: name })
+                    }
+                  />
+                )}
+
+                {(selected.data.tool_kind === "http" ||
+                  selected.data.tool_kind === "openapi") && (
+                  <div className="space-y-3">
+                    {selected.data.tool_kind === "http" && (
+                      <div>
+                        <label className="mb-1 block font-medium text-slate-300">URL</label>
+                        <input
+                          type="url"
+                          disabled={isLinked}
+                          value={
+                            typeof selectedStaticParams.url === "string"
+                              ? selectedStaticParams.url
+                              : ""
+                          }
+                          placeholder="https://api.example.com/v1/resource"
+                          onChange={(e) =>
+                            updateNodeData(selected.id, {
+                              static_params: {
+                                ...selectedStaticParams,
+                                url: e.target.value,
+                              },
+                            })
+                          }
+                          className={`w-full rounded-md border px-3 py-1.5 font-mono focus:outline-none ${lockedInputClass}`}
+                        />
+                      </div>
+                    )}
+
+                    {selected.data.tool_kind === "openapi" && (
+                      <div className="space-y-2">
+                        <div>
+                          <label className="mb-1 block font-medium text-slate-300">
+                            OpenAPI Spec URL
+                          </label>
+                          <input
+                            type="url"
+                            disabled={isLinked}
+                            value={
+                              typeof selected.data.openapi_spec_url === "string"
+                                ? selected.data.openapi_spec_url
+                                : ""
+                            }
+                            placeholder="https://api.example.com/openapi.json"
+                            onChange={(e) =>
+                              updateNodeData(selected.id, {
+                                openapi_spec_url: e.target.value.trim() ? e.target.value : null,
+                              })
+                            }
+                            className={`w-full rounded-md border px-3 py-1.5 font-mono focus:outline-none ${lockedInputClass}`}
+                          />
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={isLinked || !hasToken || previewingOpenApi}
+                          onClick={() => void handlePreviewOpenApi()}
+                          className="w-full rounded-md border border-sky-500/40 bg-sky-950/40 px-3 py-1.5 text-[11px] font-medium text-sky-300 transition hover:bg-sky-900/50 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {previewingOpenApi ? "Loading Operations..." : "Preview Operations"}
+                        </button>
+
+                        {openApiPreviewError && (
+                          <div className="rounded border border-rose-500/40 bg-rose-950/50 px-2.5 py-1.5 text-[10px] text-rose-300">
+                            {openApiPreviewError}
+                          </div>
+                        )}
+
+                        {openApiPreviewTools.length > 0 && (
+                          <div className="max-h-36 space-y-1 overflow-y-auto rounded border border-slate-800 bg-slate-950/70 p-2">
+                            {openApiPreviewTools.map((tool) => {
+                              const active = selected.data.operation_name === tool.name;
+                              return (
+                                <button
+                                  key={tool.name}
+                                  type="button"
+                                  disabled={isLinked}
+                                  onClick={() =>
+                                    updateNodeData(selected.id, { operation_name: tool.name })
+                                  }
+                                  className={`block w-full rounded border px-2 py-1 text-left font-mono text-[10px] transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                                    active
+                                      ? "border-sky-500/60 bg-sky-500/20 text-sky-200"
+                                      : "border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-600"
+                                  }`}
+                                >
+                                  <div className="truncate font-semibold">{tool.name}</div>
+                                  {tool.description && (
+                                    <div className="truncate font-sans text-[9px] text-slate-400">
+                                      {tool.description}
+                                    </div>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <InspectorKeySection
+                      label="API Auth Key"
+                      selectedKeyId={
+                        typeof selected.data.auth_api_key_id === "string"
+                          ? selected.data.auth_api_key_id
+                          : null
+                      }
+                      defaultProvider="custom"
+                      disabled={isLinked}
+                      hasToken={hasToken}
+                      onSelectKey={(id) => updateNodeData(selected.id, { auth_api_key_id: id })}
+                    />
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="col-span-2">
+                        <label className="mb-1 block font-medium text-slate-300">
+                          Header Name
+                        </label>
+                        <input
+                          type="text"
+                          disabled={isLinked}
+                          value={String(selected.data.auth_header_name || "Authorization")}
+                          onChange={(e) =>
+                            updateNodeData(selected.id, {
+                              auth_header_name: e.target.value || "Authorization",
+                            })
+                          }
+                          className={`w-full rounded-md border px-2.5 py-1.5 font-mono focus:outline-none ${lockedInputClass}`}
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block font-medium text-slate-300">
+                          Auth Scheme
+                        </label>
+                        <select
+                          disabled={isLinked}
+                          value={String(selected.data.auth_scheme || "bearer")}
+                          onChange={(e) =>
+                            updateNodeData(selected.id, { auth_scheme: e.target.value })
+                          }
+                          className={`w-full rounded-md border px-2 py-1.5 focus:outline-none ${lockedInputClass}`}
+                        >
+                          <option value="bearer">bearer</option>
+                          <option value="raw">raw</option>
+                          <option value="none">none</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {selected.data.tool_kind === "rag" && (
                   <div

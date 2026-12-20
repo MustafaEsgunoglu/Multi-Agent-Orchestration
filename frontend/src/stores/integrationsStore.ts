@@ -4,24 +4,38 @@ import { create } from "zustand";
 
 import {
   type ApiKeyRecord,
+  authorizeOAuthConnection,
   createApiKey,
   createMcpServer,
+  createOAuthConnection,
   deleteApiKey,
   deleteMcpServer,
+  deleteOAuthConnection,
   type DiscoveredToolRecord,
   listApiKeys,
   listMcpServers,
   listMcpServerTools,
+  listOAuthConnections,
+  listOAuthPresets,
   type McpServerRecord,
+  type OAuthAuthorizeResponse,
+  type OAuthConnectionRecord,
+  type OAuthProvider,
+  type OAuthProviderPresetRecord,
+  refreshOAuthConnection,
   updateMcpServer,
+  updateOAuthConnection,
 } from "@/lib/api";
 
 interface IntegrationsStoreState {
   apiKeys: ApiKeyRecord[];
   mcpServers: McpServerRecord[];
+  oauthPresets: OAuthProviderPresetRecord[];
+  oauthConnections: OAuthConnectionRecord[];
   toolsByServerId: Record<string, DiscoveredToolRecord[]>;
   loadingKeys: boolean;
   loadingServers: boolean;
+  loadingOAuth: boolean;
   discoveringServerId: string | null;
   error: string | null;
 
@@ -38,6 +52,7 @@ interface IntegrationsStoreState {
     transport: "sse" | "stdio";
     endpoint_or_command: string;
     auth_headers?: Record<string, string> | null;
+    oauth_connection_id?: string | null;
   }) => Promise<McpServerRecord>;
   patchMcpServer: (
     id: string,
@@ -47,19 +62,50 @@ interface IntegrationsStoreState {
       endpoint_or_command?: string;
       auth_headers?: Record<string, string> | null;
       clear_auth_headers?: boolean;
+      oauth_connection_id?: string | null;
       is_active?: boolean;
     },
   ) => Promise<McpServerRecord>;
   removeMcpServer: (id: string) => Promise<void>;
   discoverServerTools: (serverId: string) => Promise<DiscoveredToolRecord[]>;
+
+  fetchOAuthPresets: () => Promise<void>;
+  fetchOAuthConnections: () => Promise<void>;
+  addOAuthConnection: (payload: {
+    name: string;
+    provider: OAuthProvider;
+    authorization_url?: string | null;
+    token_url?: string | null;
+    scopes?: string[] | null;
+    client_id?: string | null;
+    client_secret?: string | null;
+  }) => Promise<OAuthConnectionRecord>;
+  patchOAuthConnection: (
+    id: string,
+    payload: {
+      name?: string;
+      authorization_url?: string | null;
+      token_url?: string | null;
+      scopes?: string[] | null;
+      client_id?: string | null;
+      client_secret?: string | null;
+      clear_client_secret?: boolean;
+    },
+  ) => Promise<OAuthConnectionRecord>;
+  removeOAuthConnection: (id: string) => Promise<void>;
+  startOAuthAuthorize: (id: string, returnTo?: string) => Promise<OAuthAuthorizeResponse>;
+  refreshOAuthConnectionToken: (id: string) => Promise<OAuthConnectionRecord>;
 }
 
 export const useIntegrationsStore = create<IntegrationsStoreState>((set) => ({
   apiKeys: [],
   mcpServers: [],
+  oauthPresets: [],
+  oauthConnections: [],
   toolsByServerId: {},
   loadingKeys: false,
   loadingServers: false,
+  loadingOAuth: false,
   discoveringServerId: null,
   error: null,
 
@@ -183,6 +229,101 @@ export const useIntegrationsStore = create<IntegrationsStoreState>((set) => ({
         discoveringServerId:
           state.discoveringServerId === serverId ? null : state.discoveringServerId,
       }));
+    }
+  },
+
+  fetchOAuthPresets: async () => {
+    set({ loadingOAuth: true, error: null });
+    try {
+      const oauthPresets = await listOAuthPresets();
+      set({ oauthPresets, loadingOAuth: false });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to load OAuth2 presets";
+      set({ error: message, loadingOAuth: false });
+    }
+  },
+
+  fetchOAuthConnections: async () => {
+    set({ loadingOAuth: true, error: null });
+    try {
+      const oauthConnections = await listOAuthConnections();
+      set({ oauthConnections, loadingOAuth: false });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to load OAuth2 connections";
+      set({ error: message, loadingOAuth: false });
+    }
+  },
+
+  addOAuthConnection: async (payload) => {
+    set({ error: null });
+    try {
+      const created = await createOAuthConnection(payload);
+      set((state) => ({
+        oauthConnections: [
+          created,
+          ...state.oauthConnections.filter((c) => c.id !== created.id),
+        ],
+      }));
+      return created;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to create OAuth2 connection";
+      set({ error: message });
+      throw err;
+    }
+  },
+
+  patchOAuthConnection: async (id, payload) => {
+    set({ error: null });
+    try {
+      const updated = await updateOAuthConnection(id, payload);
+      set((state) => ({
+        oauthConnections: state.oauthConnections.map((c) => (c.id === id ? updated : c)),
+      }));
+      return updated;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to update OAuth2 connection";
+      set({ error: message });
+      throw err;
+    }
+  },
+
+  removeOAuthConnection: async (id) => {
+    set({ error: null });
+    try {
+      await deleteOAuthConnection(id);
+      set((state) => ({
+        oauthConnections: state.oauthConnections.filter((c) => c.id !== id),
+      }));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to delete OAuth2 connection";
+      set({ error: message });
+      throw err;
+    }
+  },
+
+  startOAuthAuthorize: async (id, returnTo) => {
+    set({ error: null });
+    try {
+      return await authorizeOAuthConnection(id, returnTo);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to start OAuth2 authorization";
+      set({ error: message });
+      throw err;
+    }
+  },
+
+  refreshOAuthConnectionToken: async (id) => {
+    set({ error: null });
+    try {
+      const updated = await refreshOAuthConnection(id);
+      set((state) => ({
+        oauthConnections: state.oauthConnections.map((c) => (c.id === id ? updated : c)),
+      }));
+      return updated;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to refresh OAuth2 token";
+      set({ error: message });
+      throw err;
     }
   },
 }));

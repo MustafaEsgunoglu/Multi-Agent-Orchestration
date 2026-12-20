@@ -4,6 +4,7 @@ import { Globe, Link2, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { InspectorKeySection } from "@/components/panels/InspectorKeySection";
+import { InspectorOAuthSection } from "@/components/panels/InspectorOAuthSection";
 import { type DiscoveredToolRecord, previewOpenApiTools } from "@/lib/api";
 import type { AgentHttpToolSpec, AgentOpenApiToolBinding } from "@/schemas/workflow";
 
@@ -216,6 +217,7 @@ export function InspectorApiToolsSection(props: {
       {
         spec_url: "",
         auth_api_key_id: null,
+        oauth_connection_id: null,
         auth_header_name: "Authorization",
         auth_scheme: "bearer",
         allowed_operations: [],
@@ -310,6 +312,7 @@ export function InspectorApiToolsSection(props: {
         url: "https://",
         headers: {},
         auth_api_key_id: null,
+        oauth_connection_id: null,
         auth_header_name: "Authorization",
         auth_scheme: "bearer",
         parameters_schema: defaultSchema,
@@ -546,6 +549,16 @@ export function InspectorApiToolsSection(props: {
                     onSelectKey={(id) => updateOpenApi(index, { auth_api_key_id: id })}
                   />
 
+                  <InspectorOAuthSection
+                    label="OAuth2 Connection"
+                    selectedConnectionId={binding.oauth_connection_id ?? null}
+                    disabled={disabled}
+                    hasToken={hasToken}
+                    onSelectConnection={(id) =>
+                      updateOpenApi(index, { oauth_connection_id: id })
+                    }
+                  />
+
                   <div className="grid grid-cols-3 gap-1.5">
                     <div className="col-span-2">
                       <label className="mb-1 block text-[10px] font-medium text-slate-400">
@@ -727,6 +740,16 @@ export function InspectorApiToolsSection(props: {
                     disabled={disabled}
                     hasToken={hasToken}
                     onSelectKey={(id) => updateHttpTool(index, { auth_api_key_id: id })}
+                  />
+
+                  <InspectorOAuthSection
+                    label="OAuth2 Connection"
+                    selectedConnectionId={tool.oauth_connection_id ?? null}
+                    disabled={disabled}
+                    hasToken={hasToken}
+                    onSelectConnection={(id) =>
+                      updateHttpTool(index, { oauth_connection_id: id })
+                    }
                   />
 
                   <div className="grid grid-cols-3 gap-1.5">

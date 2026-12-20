@@ -154,6 +154,43 @@ export interface ApiKeyRecord {
   created_at: string;
 }
 
+export type OAuthProvider = "google" | "github" | "slack" | "notion" | "custom";
+
+export interface OAuthProviderPresetRecord {
+  provider: OAuthProvider;
+  label: string;
+  authorization_url: string;
+  token_url: string;
+  default_scopes: string[];
+  platform_configured: boolean;
+}
+
+export interface OAuthConnectionRecord {
+  id: string;
+  tenant_id: string;
+  workspace_id: string;
+  name: string;
+  provider: OAuthProvider | string;
+  authorization_url: string;
+  token_url: string;
+  scopes: string[];
+  client_id: string | null;
+  token_type: string;
+  expires_at: string | null;
+  status: "pending" | "connected" | "expired" | "error" | string;
+  last_error: string | null;
+  has_client_secret: boolean;
+  has_access_token: boolean;
+  has_refresh_token: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OAuthAuthorizeResponse {
+  authorize_url: string;
+  expires_in: number;
+}
+
 export interface McpServerRecord {
   id: string;
   tenant_id: string;
@@ -161,6 +198,7 @@ export interface McpServerRecord {
   name: string;
   transport: "sse" | "stdio";
   endpoint_or_command: string;
+  oauth_connection_id?: string | null;
   has_auth_headers: boolean;
   is_active: boolean;
   created_at: string;
@@ -682,6 +720,7 @@ export async function createMcpServer(payload: {
   transport: "sse" | "stdio";
   endpoint_or_command: string;
   auth_headers?: Record<string, string> | null;
+  oauth_connection_id?: string | null;
 }): Promise<McpServerRecord> {
   const res = await fetch(`${API_BASE}/integrations/mcp-servers`, {
     method: "POST",
@@ -700,6 +739,7 @@ export async function updateMcpServer(
     endpoint_or_command?: string;
     auth_headers?: Record<string, string> | null;
     clear_auth_headers?: boolean;
+    oauth_connection_id?: string | null;
     is_active?: boolean;
   },
 ): Promise<McpServerRecord> {
@@ -709,6 +749,93 @@ export async function updateMcpServer(
     body: JSON.stringify(payload),
   });
   if (!res.ok) throw new Error(await parseError(res, "Failed to update MCP server"));
+  return res.json();
+}
+
+export async function listOAuthPresets(): Promise<OAuthProviderPresetRecord[]> {
+  const res = await fetch(`${API_BASE}/integrations/oauth-presets`, {
+    headers: getAuthHeaders(),
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to load OAuth2 presets"));
+  return res.json();
+}
+
+export async function listOAuthConnections(): Promise<OAuthConnectionRecord[]> {
+  const res = await fetch(`${API_BASE}/integrations/oauth-connections`, {
+    headers: getAuthHeaders(),
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to load OAuth2 connections"));
+  return res.json();
+}
+
+export async function createOAuthConnection(payload: {
+  name: string;
+  provider: OAuthProvider;
+  authorization_url?: string | null;
+  token_url?: string | null;
+  scopes?: string[] | null;
+  client_id?: string | null;
+  client_secret?: string | null;
+}): Promise<OAuthConnectionRecord> {
+  const res = await fetch(`${API_BASE}/integrations/oauth-connections`, {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to create OAuth2 connection"));
+  return res.json();
+}
+
+export async function updateOAuthConnection(
+  id: string,
+  payload: {
+    name?: string;
+    authorization_url?: string | null;
+    token_url?: string | null;
+    scopes?: string[] | null;
+    client_id?: string | null;
+    client_secret?: string | null;
+    clear_client_secret?: boolean;
+  },
+): Promise<OAuthConnectionRecord> {
+  const res = await fetch(`${API_BASE}/integrations/oauth-connections/${id}`, {
+    method: "PATCH",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to update OAuth2 connection"));
+  return res.json();
+}
+
+export async function deleteOAuthConnection(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/integrations/oauth-connections/${id}`, {
+    method: "DELETE",
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to delete OAuth2 connection"));
+}
+
+export async function authorizeOAuthConnection(
+  id: string,
+  returnTo?: string,
+): Promise<OAuthAuthorizeResponse> {
+  const res = await fetch(`${API_BASE}/integrations/oauth-connections/${id}/authorize`, {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(returnTo ? { return_to: returnTo } : {}),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to start OAuth2 authorization"));
+  return res.json();
+}
+
+export async function refreshOAuthConnection(id: string): Promise<OAuthConnectionRecord> {
+  const res = await fetch(`${API_BASE}/integrations/oauth-connections/${id}/refresh`, {
+    method: "POST",
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to refresh OAuth2 token"));
   return res.json();
 }
 

@@ -15,6 +15,7 @@ import { isPoolNodeType } from "@/components/canvas/nodeMeta";
 import { InspectorApiToolsSection } from "@/components/panels/InspectorApiToolsSection";
 import { InspectorKeySection } from "@/components/panels/InspectorKeySection";
 import { InspectorMcpSection } from "@/components/panels/InspectorMcpSection";
+import { InspectorOAuthSection } from "@/components/panels/InspectorOAuthSection";
 import { InspectorToolParamsSection } from "@/components/panels/InspectorToolParamsSection";
 import { PoolNodeModal } from "@/components/panels/PoolNodeModal";
 import {
@@ -54,6 +55,8 @@ export function NodeInspector() {
   const fetchCollections = useKnowledgeStore((s) => s.fetchCollections);
   const fetchApiKeys = useIntegrationsStore((s) => s.fetchApiKeys);
   const fetchMcpServers = useIntegrationsStore((s) => s.fetchMcpServers);
+  const fetchOAuthPresets = useIntegrationsStore((s) => s.fetchOAuthPresets);
+  const fetchOAuthConnections = useIntegrationsStore((s) => s.fetchOAuthConnections);
 
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [hasToken, setHasToken] = useState(false);
@@ -72,8 +75,10 @@ export function NodeInspector() {
       void fetchCollections();
       void fetchApiKeys();
       void fetchMcpServers();
+      void fetchOAuthPresets();
+      void fetchOAuthConnections();
     }
-  }, [fetchCollections, fetchApiKeys, fetchMcpServers]);
+  }, [fetchCollections, fetchApiKeys, fetchMcpServers, fetchOAuthPresets, fetchOAuthConnections]);
 
   useEffect(() => {
     setHasToken(Boolean(getStoredToken()));
@@ -131,6 +136,8 @@ export function NodeInspector() {
             spec_url: typeof raw.spec_url === "string" ? raw.spec_url : "",
             auth_api_key_id:
               typeof raw.auth_api_key_id === "string" ? raw.auth_api_key_id : null,
+            oauth_connection_id:
+              typeof raw.oauth_connection_id === "string" ? raw.oauth_connection_id : null,
             auth_header_name:
               typeof raw.auth_header_name === "string" ? raw.auth_header_name : "Authorization",
             auth_scheme: authScheme,
@@ -176,6 +183,8 @@ export function NodeInspector() {
             headers,
             auth_api_key_id:
               typeof raw.auth_api_key_id === "string" ? raw.auth_api_key_id : null,
+            oauth_connection_id:
+              typeof raw.oauth_connection_id === "string" ? raw.oauth_connection_id : null,
             auth_header_name:
               typeof raw.auth_header_name === "string" ? raw.auth_header_name : "Authorization",
             auth_scheme: authScheme,
@@ -770,6 +779,21 @@ export function NodeInspector() {
                       disabled={isLinked}
                       hasToken={hasToken}
                       onSelectKey={(id) => updateNodeData(selected.id, { auth_api_key_id: id })}
+                    />
+
+                    <InspectorOAuthSection
+                      key={`${selected.id}-tool-oauth`}
+                      label="OAuth2 Connection"
+                      selectedConnectionId={
+                        typeof selected.data.oauth_connection_id === "string"
+                          ? selected.data.oauth_connection_id
+                          : null
+                      }
+                      disabled={isLinked}
+                      hasToken={hasToken}
+                      onSelectConnection={(id) =>
+                        updateNodeData(selected.id, { oauth_connection_id: id })
+                      }
                     />
 
                     <div className="grid grid-cols-3 gap-2">

@@ -3,6 +3,7 @@
 import { KeyRound, Plug, Plus, RefreshCw, X } from "lucide-react";
 import { type FormEvent, useState } from "react";
 
+import { InspectorOAuthSection } from "@/components/panels/InspectorOAuthSection";
 import { useIntegrationsStore } from "@/stores/integrationsStore";
 
 type InspectorMcpSectionProps =
@@ -42,6 +43,7 @@ export function InspectorMcpSection(props: InspectorMcpSectionProps) {
   const [authHeaderName, setAuthHeaderName] = useState("Authorization");
   const [authScheme, setAuthScheme] = useState<"bearer" | "raw">("bearer");
   const [authSecret, setAuthSecret] = useState("");
+  const [oauthConnectionId, setOauthConnectionId] = useState<string | null>(null);
   const [addingServer, setAddingServer] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
 
@@ -70,6 +72,7 @@ export function InspectorMcpSection(props: InspectorMcpSectionProps) {
     setAuthHeaderName("Authorization");
     setAuthScheme("bearer");
     setAuthSecret("");
+    setOauthConnectionId(null);
     setAddError(null);
   }
 
@@ -126,6 +129,7 @@ export function InspectorMcpSection(props: InspectorMcpSectionProps) {
         transport,
         endpoint_or_command: trimmedEndpoint,
         ...(authHeaders ? { auth_headers: authHeaders } : {}),
+        ...(oauthConnectionId ? { oauth_connection_id: oauthConnectionId } : {}),
       });
       resetAddForm();
       setShowAddForm(false);
@@ -179,6 +183,20 @@ export function InspectorMcpSection(props: InspectorMcpSectionProps) {
       closeEditKey();
     } catch (err) {
       setEditKeyError(err instanceof Error ? err.message : "Failed to clear auth headers");
+    } finally {
+      setSavingKey(false);
+    }
+  }
+
+  async function handleUpdateServerOAuth(serverId: string, nextConnectionId: string | null) {
+    setSavingKey(true);
+    setEditKeyError(null);
+    try {
+      await patchMcpServer(serverId, { oauth_connection_id: nextConnectionId });
+    } catch (err) {
+      setEditKeyError(
+        err instanceof Error ? err.message : "Failed to update OAuth2 connection",
+      );
     } finally {
       setSavingKey(false);
     }
@@ -340,6 +358,14 @@ export function InspectorMcpSection(props: InspectorMcpSectionProps) {
             />
           </div>
 
+          <InspectorOAuthSection
+            label="OAuth2 Connection (optional)"
+            selectedConnectionId={oauthConnectionId}
+            disabled={isDisabled || addingServer}
+            hasToken={hasToken}
+            onSelectConnection={setOauthConnectionId}
+          />
+
           <div className="flex items-center gap-1.5 pt-0.5">
             <button
               type="submit"
@@ -405,15 +431,21 @@ export function InspectorMcpSection(props: InspectorMcpSectionProps) {
                   </label>
 
                   <div className="flex shrink-0 items-center gap-1">
-                    <span
-                      className={`rounded-full px-1.5 py-0.5 text-[9px] font-medium ${
-                        server.has_auth_headers
-                          ? "border border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                          : "border border-slate-700 bg-slate-800/80 text-slate-400"
-                      }`}
-                    >
-                      {server.has_auth_headers ? "Key ✓" : "No auth"}
-                    </span>
+                    {server.oauth_connection_id ? (
+                      <span className="rounded-full border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[9px] font-medium text-sky-300">
+                        OAuth ✓
+                      </span>
+                    ) : (
+                      <span
+                        className={`rounded-full px-1.5 py-0.5 text-[9px] font-medium ${
+                          server.has_auth_headers
+                            ? "border border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                            : "border border-slate-700 bg-slate-800/80 text-slate-400"
+                        }`}
+                      >
+                        {server.has_auth_headers ? "Key ✓" : "No auth"}
+                      </span>
+                    )}
                     <button
                       type="button"
                       disabled={isDisabled}
@@ -421,67 +453,77 @@ export function InspectorMcpSection(props: InspectorMcpSectionProps) {
                       className="inline-flex items-center gap-0.5 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-300 transition hover:border-sky-500/50 hover:text-sky-200 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <KeyRound className="h-2.5 w-2.5" />
-                      Update Key
+                      Auth
                     </button>
                   </div>
                 </div>
 
                 {isEditingKey && (
-                  <form
-                    onSubmit={(e) => void handleSaveServerKey(e, server.id)}
-                    className="space-y-1.5 rounded border border-sky-500/30 bg-slate-900/90 p-2"
-                  >
-                    {editKeyError && (
-                      <div className="rounded border border-rose-500/40 bg-rose-950/50 px-2 py-1 text-[10px] text-rose-300">
-                        {editKeyError}
-                      </div>
-                    )}
-                    <div className="grid grid-cols-3 gap-1.5">
-                      <input
-                        type="text"
-                        disabled={savingKey}
-                        value={editHeaderName}
-                        onChange={(e) => setEditHeaderName(e.target.value)}
-                        placeholder="Header Name"
-                        className="col-span-2 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[10px] text-slate-100 focus:border-sky-500 focus:outline-none"
-                      />
-                      <select
-                        disabled={savingKey}
-                        value={editScheme}
-                        onChange={(e) => setEditScheme(e.target.value as "bearer" | "raw")}
-                        className="rounded border border-slate-700 bg-slate-950 px-1 py-1 text-[10px] text-slate-100 focus:border-sky-500 focus:outline-none"
-                      >
-                        <option value="bearer">Bearer</option>
-                        <option value="raw">Raw</option>
-                      </select>
-                    </div>
-                    <input
-                      type="password"
-                      disabled={savingKey}
-                      autoComplete="new-password"
-                      value={editSecret}
-                      onChange={(e) => setEditSecret(e.target.value)}
-                      placeholder="Secret Value"
-                      className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[10px] text-slate-100 focus:border-sky-500 focus:outline-none"
+                  <div className="space-y-2 rounded border border-sky-500/30 bg-slate-900/90 p-2">
+                    <InspectorOAuthSection
+                      label="OAuth2 Connection"
+                      selectedConnectionId={server.oauth_connection_id ?? null}
+                      disabled={isDisabled || savingKey}
+                      hasToken={hasToken}
+                      onSelectConnection={(id) => void handleUpdateServerOAuth(server.id, id)}
                     />
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="submit"
+
+                    <form
+                      onSubmit={(e) => void handleSaveServerKey(e, server.id)}
+                      className="space-y-1.5 border-t border-slate-800 pt-2"
+                    >
+                      {editKeyError && (
+                        <div className="rounded border border-rose-500/40 bg-rose-950/50 px-2 py-1 text-[10px] text-rose-300">
+                          {editKeyError}
+                        </div>
+                      )}
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <input
+                          type="text"
+                          disabled={savingKey}
+                          value={editHeaderName}
+                          onChange={(e) => setEditHeaderName(e.target.value)}
+                          placeholder="Header Name"
+                          className="col-span-2 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[10px] text-slate-100 focus:border-sky-500 focus:outline-none"
+                        />
+                        <select
+                          disabled={savingKey}
+                          value={editScheme}
+                          onChange={(e) => setEditScheme(e.target.value as "bearer" | "raw")}
+                          className="rounded border border-slate-700 bg-slate-950 px-1 py-1 text-[10px] text-slate-100 focus:border-sky-500 focus:outline-none"
+                        >
+                          <option value="bearer">Bearer</option>
+                          <option value="raw">Raw</option>
+                        </select>
+                      </div>
+                      <input
+                        type="password"
                         disabled={savingKey}
-                        className="flex-1 rounded bg-sky-600 px-2 py-1 text-[10px] font-semibold text-white transition hover:bg-sky-500 disabled:opacity-50"
-                      >
-                        {savingKey ? "Saving..." : "Save Key"}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={savingKey}
-                        onClick={() => void handleClearServerKey(server.id)}
-                        className="rounded border border-rose-500/40 bg-rose-950/40 px-2 py-1 text-[10px] text-rose-300 transition hover:bg-rose-900/50 disabled:opacity-50"
-                      >
-                        Clear Auth
-                      </button>
-                    </div>
-                  </form>
+                        autoComplete="new-password"
+                        value={editSecret}
+                        onChange={(e) => setEditSecret(e.target.value)}
+                        placeholder="Secret Value"
+                        className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[10px] text-slate-100 focus:border-sky-500 focus:outline-none"
+                      />
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="submit"
+                          disabled={savingKey}
+                          className="flex-1 rounded bg-sky-600 px-2 py-1 text-[10px] font-semibold text-white transition hover:bg-sky-500 disabled:opacity-50"
+                        >
+                          {savingKey ? "Saving..." : "Save Key"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingKey}
+                          onClick={() => void handleClearServerKey(server.id)}
+                          className="rounded border border-rose-500/40 bg-rose-950/40 px-2 py-1 text-[10px] text-rose-300 transition hover:bg-rose-900/50 disabled:opacity-50"
+                        >
+                          Clear Auth
+                        </button>
+                      </div>
+                    </form>
+                  </div>
                 )}
 
                 {isSelected && (

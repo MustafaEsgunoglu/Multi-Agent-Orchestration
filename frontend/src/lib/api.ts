@@ -144,6 +144,35 @@ export interface RagSearchHitRecord {
   score: number;
 }
 
+export interface ApiKeyRecord {
+  id: string;
+  tenant_id: string;
+  workspace_id: string;
+  name: string;
+  provider: string;
+  key_hint: string;
+  created_at: string;
+}
+
+export interface McpServerRecord {
+  id: string;
+  tenant_id: string;
+  workspace_id: string;
+  name: string;
+  transport: "sse" | "stdio";
+  endpoint_or_command: string;
+  has_auth_headers: boolean;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface DiscoveredToolRecord {
+  name: string;
+  description: string;
+  parameters_schema: Record<string, unknown>;
+  metadata: Record<string, unknown>;
+}
+
 export interface ExecutionRunRecord {
   id: string;
   workflow_id: string;
@@ -567,6 +596,119 @@ export async function searchKnowledgeBase(input: {
     body: JSON.stringify(input),
   });
   if (!res.ok) throw new Error(await parseError(res, "Knowledge base search failed"));
+  return res.json();
+}
+
+export async function listApiKeys(): Promise<ApiKeyRecord[]> {
+  const res = await fetch(`${API_BASE}/api-keys`, {
+    headers: getAuthHeaders(),
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to load API keys"));
+  return res.json();
+}
+
+export async function createApiKey(payload: {
+  name: string;
+  provider: string;
+  api_key: string;
+}): Promise<ApiKeyRecord> {
+  const res = await fetch(`${API_BASE}/api-keys`, {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to create API key"));
+  return res.json();
+}
+
+export async function deleteApiKey(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api-keys/${id}`, {
+    method: "DELETE",
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to delete API key"));
+}
+
+export async function listMcpServers(): Promise<McpServerRecord[]> {
+  const res = await fetch(`${API_BASE}/integrations/mcp-servers`, {
+    headers: getAuthHeaders(),
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to load MCP servers"));
+  return res.json();
+}
+
+export async function createMcpServer(payload: {
+  name: string;
+  transport: "sse" | "stdio";
+  endpoint_or_command: string;
+  auth_headers?: Record<string, string> | null;
+}): Promise<McpServerRecord> {
+  const res = await fetch(`${API_BASE}/integrations/mcp-servers`, {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to create MCP server"));
+  return res.json();
+}
+
+export async function updateMcpServer(
+  id: string,
+  payload: {
+    name?: string;
+    transport?: "sse" | "stdio";
+    endpoint_or_command?: string;
+    auth_headers?: Record<string, string> | null;
+    clear_auth_headers?: boolean;
+    is_active?: boolean;
+  },
+): Promise<McpServerRecord> {
+  const res = await fetch(`${API_BASE}/integrations/mcp-servers/${id}`, {
+    method: "PATCH",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to update MCP server"));
+  return res.json();
+}
+
+export async function deleteMcpServer(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/integrations/mcp-servers/${id}`, {
+    method: "DELETE",
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to delete MCP server"));
+}
+
+export async function listMcpServerTools(serverId: string): Promise<{
+  server_id: string;
+  tool_count: number;
+  tools: DiscoveredToolRecord[];
+}> {
+  const res = await fetch(`${API_BASE}/integrations/mcp-servers/${serverId}/tools`, {
+    headers: getAuthHeaders(),
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to discover MCP server tools"));
+  return res.json();
+}
+
+export async function previewOpenApiTools(payload: {
+  spec?: Record<string, unknown>;
+  spec_url?: string;
+  base_url?: string;
+}): Promise<{
+  tool_count: number;
+  tools: DiscoveredToolRecord[];
+}> {
+  const res = await fetch(`${API_BASE}/integrations/openapi/preview-tools`, {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to preview OpenAPI tools"));
   return res.json();
 }
 

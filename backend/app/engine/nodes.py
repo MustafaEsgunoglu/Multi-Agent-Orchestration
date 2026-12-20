@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID
 
 from langgraph.types import interrupt
 
 from app.engine.llm import LiteLLMClient, LLMClient
+from app.engine.mcp_client import DynamicToolSpec, dynamic_tool_to_openai_schema
 from app.engine.state import CostLimitExceededError, WorkflowState
 from app.rag.retriever import RetrievedChunk
 from app.schemas.workflow import (
@@ -32,6 +34,20 @@ async def _noop_api_key_resolver(_api_key_id: UUID | None) -> str | None:
     return None
 
 
+class AgentToolProvider(Protocol):
+    async def list_tools(
+        self,
+        mcp_server_ids: list[UUID],
+        allowed_tool_names: list[str] | None = None,
+    ) -> list[DynamicToolSpec]: ...
+
+    async def call_tool(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+    ) -> dict[str, Any]: ...
+
+
 @dataclass(slots=True)
 class ExecutionRuntime:
     """Per-run execution dependencies injected into compiled LangGraph nodes."""
@@ -42,6 +58,8 @@ class ExecutionRuntime:
     api_key_resolver: ApiKeyResolver = _noop_api_key_resolver
     tool_executor: ToolExecutor | None = None
     rag_retriever: RagRetriever | None = None
+    agent_tool_provider: AgentToolProvider | None = None
+    max_tool_iterations: int = 8
     max_cost_usd: float | None = None
 
 
@@ -182,7 +200,7 @@ def build_agent_node(
                         f"{_format_rag_context(hits)}"
                     )
 
-        messages: list[dict[str, str]] = [
+        messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt}
         ]
         for msg in state.get("messages", []):
@@ -191,39 +209,142 @@ def build_agent_node(
         if len(messages) == 1:
             messages.append({"role": "user", "content": state.get("last_output", "")})
 
-        result = await runtime.llm_client.acomplete(
-            provider=node.data.provider,
-            model=node.data.model,
-            messages=messages,
-            api_key=api_key,
-            temperature=node.data.temperature,
-            max_tokens=node.data.max_tokens,
-        )
+        openai_tools: list[dict[str, Any]] = []
+        if node.data.mcp_server_ids and runtime.agent_tool_provider is not None:
+            specs = await runtime.agent_tool_provider.list_tools(
+                list(node.data.mcp_server_ids),
+                list(node.data.tool_ids) or None,
+            )
+            openai_tools = [dynamic_tool_to_openai_schema(s) for s in specs]
+
+        prompt_tokens = 0
+        completion_tokens = 0
+        total_tokens = 0
+        estimated_cost = 0.0
+        executed_tool_names: list[str] = []
+        tool_loop_limit_reached = False
+        final_content = ""
+
+        base_cost = float(state.get("total_cost_usd", 0.0))
+
+        if not openai_tools:
+            result = await runtime.llm_client.acomplete(
+                provider=node.data.provider,
+                model=node.data.model,
+                messages=messages,
+                api_key=api_key,
+                temperature=node.data.temperature,
+                max_tokens=node.data.max_tokens,
+            )
+            final_content = result.content
+            prompt_tokens = result.prompt_tokens
+            completion_tokens = result.completion_tokens
+            total_tokens = result.total_tokens
+            estimated_cost = round(result.estimated_cost_usd, 6)
+        else:
+            max_iters = max(1, runtime.max_tool_iterations)
+            for _ in range(max_iters):
+                _check_cost_guardrail(
+                    {**state, "total_cost_usd": base_cost + estimated_cost},
+                    runtime,
+                )
+                result = await runtime.llm_client.acomplete(
+                    provider=node.data.provider,
+                    model=node.data.model,
+                    messages=messages,
+                    api_key=api_key,
+                    temperature=node.data.temperature,
+                    max_tokens=node.data.max_tokens,
+                    tools=openai_tools,
+                )
+                prompt_tokens += result.prompt_tokens
+                completion_tokens += result.completion_tokens
+                total_tokens += result.total_tokens
+                estimated_cost = round(estimated_cost + result.estimated_cost_usd, 6)
+
+                if not result.tool_calls:
+                    final_content = result.content
+                    break
+
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": result.content or "",
+                        "tool_calls": [
+                            {
+                                "id": tc.id,
+                                "type": "function",
+                                "function": {
+                                    "name": tc.name,
+                                    "arguments": json.dumps(tc.arguments),
+                                },
+                            }
+                            for tc in result.tool_calls
+                        ],
+                    }
+                )
+                for tc in result.tool_calls:
+                    executed_tool_names.append(tc.name)
+                    try:
+                        tool_res = await runtime.agent_tool_provider.call_tool(
+                            tc.name, tc.arguments
+                        )
+                    except Exception as exc:  # noqa: BLE001 — return tool error to LLM for recovery
+                        tool_res = {"error": str(exc)}
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc.id,
+                            "content": json.dumps(tool_res, default=str),
+                        }
+                    )
+            else:
+                tool_loop_limit_reached = True
+                _check_cost_guardrail(
+                    {**state, "total_cost_usd": base_cost + estimated_cost},
+                    runtime,
+                )
+                final_res = await runtime.llm_client.acomplete(
+                    provider=node.data.provider,
+                    model=node.data.model,
+                    messages=messages,
+                    api_key=api_key,
+                    temperature=node.data.temperature,
+                    max_tokens=node.data.max_tokens,
+                )
+                prompt_tokens += final_res.prompt_tokens
+                completion_tokens += final_res.completion_tokens
+                total_tokens += final_res.total_tokens
+                estimated_cost = round(estimated_cost + final_res.estimated_cost_usd, 6)
+                final_content = final_res.content
+
         latency_ms = int((time.perf_counter() - started) * 1000)
 
-        new_total_tokens = int(state.get("total_tokens", 0)) + result.total_tokens
-        new_total_cost = round(
-            float(state.get("total_cost_usd", 0.0)) + result.estimated_cost_usd, 6
-        )
+        new_total_tokens = int(state.get("total_tokens", 0)) + total_tokens
+        new_total_cost = round(base_cost + estimated_cost, 6)
+
+        metric: dict[str, Any] = {
+            "node_id": node.id,
+            "node_type": node.type,
+            "status": "completed",
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "estimated_cost_usd": estimated_cost,
+            "latency_ms": latency_ms,
+            "rag_chunks_retrieved": rag_chunks_retrieved,
+            "tool_calls_count": len(executed_tool_names),
+            "tool_names": executed_tool_names,
+        }
+        if tool_loop_limit_reached:
+            metric["tool_loop_limit_reached"] = True
 
         return {
-            "last_output": result.content,
-            "context": {**state.get("context", {}), node.id: result.content},
-            "messages": [{"role": "assistant", "content": result.content, "node_id": node.id}],
+            "last_output": final_content,
+            "context": {**state.get("context", {}), node.id: final_content},
+            "messages": [{"role": "assistant", "content": final_content, "node_id": node.id}],
             "total_tokens": new_total_tokens,
             "total_cost_usd": new_total_cost,
-            "step_metrics": [
-                {
-                    "node_id": node.id,
-                    "node_type": node.type,
-                    "status": "completed",
-                    "prompt_tokens": result.prompt_tokens,
-                    "completion_tokens": result.completion_tokens,
-                    "estimated_cost_usd": result.estimated_cost_usd,
-                    "latency_ms": latency_ms,
-                    "rag_chunks_retrieved": rag_chunks_retrieved,
-                }
-            ],
+            "step_metrics": [metric],
         }
 
     return execute

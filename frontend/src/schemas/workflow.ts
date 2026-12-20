@@ -74,6 +74,9 @@ export const ToolNodeDataSchema = BaseNodeDataSchema.extend({
   static_params: z.record(z.unknown()).default({}),
   rag_collection_ids: z.array(z.string().uuid()).default([]),
   rag_top_k: z.number().int().min(1).max(20).default(5),
+  auth_api_key_id: z.string().uuid().nullable().optional(),
+  auth_header_name: z.string().min(1).max(100).default("Authorization"),
+  auth_scheme: z.enum(["bearer", "raw", "none"]).default("bearer"),
 });
 
 export const RouterRouteSchema = z.object({

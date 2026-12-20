@@ -106,14 +106,19 @@ async def _load_workflow(
 
 
 def _build_runtime(db: AsyncSession, ctx: TenantContext) -> ExecutionRuntime:
+    api_key_resolver = _make_api_key_resolver(db, ctx)
     rag_retriever = _make_rag_retriever(db, ctx)
     return ExecutionRuntime(
         tenant_id=ctx.tenant_id,
         workspace_id=ctx.workspace_id,
-        api_key_resolver=_make_api_key_resolver(db, ctx),
+        api_key_resolver=api_key_resolver,
         rag_retriever=rag_retriever,
         tool_executor=build_tool_executor(
-            db, ctx.tenant_id, ctx.workspace_id, rag_retriever=rag_retriever
+            db,
+            ctx.tenant_id,
+            ctx.workspace_id,
+            api_key_resolver=api_key_resolver,
+            rag_retriever=rag_retriever,
         ),
         agent_tool_provider=build_agent_tool_provider(
             db, ctx.tenant_id, ctx.workspace_id

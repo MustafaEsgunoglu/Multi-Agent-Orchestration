@@ -455,3 +455,198 @@ async def test_default_agent_tool_provider_caches_filters_and_routes_calls() -> 
     assert [t.name for t in tools_second] == ["search_crm", "delete_crm"]
     assert call_headers == [secret]
     assert call_result == {"tool": "search_crm", "output": {"ok": True, "args": {"q": "acme"}}}
+
+
+@pytest.mark.asyncio
+async def test_tool_executor_http_bearer_auth_and_no_static_params_mutation() -> None:
+    tenant_id = uuid4()
+    workspace_id = uuid4()
+    key_id = uuid4()
+    decrypted_secret = "sk-live-secret-bearer-999"
+    resolved_ids: list[UUID | None] = []
+    captured_requests: list[httpx.Request] = []
+
+    async def fake_resolver(api_key_id: UUID | None) -> str | None:
+        resolved_ids.append(api_key_id)
+        return decrypted_secret if api_key_id == key_id else None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_requests.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    original_static_params: dict[str, Any] = {
+        "url": "https://api.example.com/data",
+        "method": "GET",
+        "headers": {"Authorization": "Bearer stale", "X-Custom": "keep-me"},
+    }
+    node = _make_tool_node(
+        ToolNodeData(
+            label="Authed HTTP",
+            tool_kind="http",
+            auth_api_key_id=key_id,
+            auth_header_name="Authorization",
+            auth_scheme="bearer",
+            static_params=original_static_params,
+        )
+    )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        executor = build_tool_executor(
+            None,
+            tenant_id,
+            workspace_id,
+            api_key_resolver=fake_resolver,
+            http_client=client,
+        )
+        res = await executor(node, {"input": {}, "last_output": "", "context": {}})
+
+    assert resolved_ids == [key_id]
+    assert len(captured_requests) == 1
+    req = captured_requests[0]
+    assert req.headers["authorization"] == f"Bearer {decrypted_secret}"
+    assert req.headers["x-custom"] == "keep-me"
+    assert node.data.static_params["headers"]["Authorization"] == "Bearer stale"
+    assert res["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_tool_executor_http_raw_auth_custom_header() -> None:
+    tenant_id = uuid4()
+    workspace_id = uuid4()
+    key_id = uuid4()
+    decrypted_secret = "raw-api-key-value-123"
+    captured_requests: list[httpx.Request] = []
+
+    async def fake_resolver(api_key_id: UUID | None) -> str | None:
+        return decrypted_secret if api_key_id == key_id else None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_requests.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    node = _make_tool_node(
+        ToolNodeData(
+            label="Raw Key HTTP",
+            tool_kind="http",
+            auth_api_key_id=key_id,
+            auth_header_name="X-API-Key",
+            auth_scheme="raw",
+            static_params={"url": "https://api.example.com/raw", "method": "GET"},
+        )
+    )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        executor = build_tool_executor(
+            None,
+            tenant_id,
+            workspace_id,
+            api_key_resolver=fake_resolver,
+            http_client=client,
+        )
+        await executor(node, {"input": {}, "last_output": "", "context": {}})
+
+    assert len(captured_requests) == 1
+    assert captured_requests[0].headers["x-api-key"] == decrypted_secret
+    assert "authorization" not in captured_requests[0].headers
+
+
+@pytest.mark.asyncio
+async def test_tool_executor_openapi_passes_auth_headers_to_spec_fetch_and_invocation() -> None:
+    tenant_id = uuid4()
+    workspace_id = uuid4()
+    key_id = uuid4()
+    decrypted_secret = "openapi-token-777"
+    spec_auth_headers: list[str | None] = []
+    invoke_auth_headers: list[str | None] = []
+
+    async def fake_resolver(api_key_id: UUID | None) -> str | None:
+        return decrypted_secret if api_key_id == key_id else None
+
+    spec_doc = {
+        "openapi": "3.0.0",
+        "servers": [{"url": "https://api.example.com/v1"}],
+        "paths": {
+            "/items": {
+                "get": {
+                    "operationId": "list_items",
+                    "summary": "List items",
+                }
+            }
+        },
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/openapi.json":
+            spec_auth_headers.append(request.headers.get("authorization"))
+            return httpx.Response(200, json=spec_doc)
+        invoke_auth_headers.append(request.headers.get("authorization"))
+        return httpx.Response(200, json={"items": []})
+
+    node = _make_tool_node(
+        ToolNodeData(
+            label="Authed OpenAPI",
+            tool_kind="openapi",
+            openapi_spec_url="https://api.example.com/openapi.json",
+            operation_name="list_items",
+            auth_api_key_id=key_id,
+            auth_header_name="Authorization",
+            auth_scheme="bearer",
+        )
+    )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        executor = build_tool_executor(
+            None,
+            tenant_id,
+            workspace_id,
+            api_key_resolver=fake_resolver,
+            http_client=client,
+        )
+        res = await executor(node, {"input": {}, "last_output": "", "context": {}})
+
+    assert spec_auth_headers == [f"Bearer {decrypted_secret}"]
+    assert invoke_auth_headers == [f"Bearer {decrypted_secret}"]
+    assert res["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_tool_executor_auth_scheme_none_does_not_inject_header_or_call_resolver() -> None:
+    tenant_id = uuid4()
+    workspace_id = uuid4()
+    key_id = uuid4()
+    resolver_called = False
+    captured_requests: list[httpx.Request] = []
+
+    async def fake_resolver(api_key_id: UUID | None) -> str | None:
+        nonlocal resolver_called
+        resolver_called = True
+        return "should-not-be-used"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_requests.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    node = _make_tool_node(
+        ToolNodeData(
+            label="No Auth HTTP",
+            tool_kind="http",
+            auth_api_key_id=key_id,
+            auth_header_name="Authorization",
+            auth_scheme="none",
+            static_params={"url": "https://api.example.com/public", "method": "GET"},
+        )
+    )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        executor = build_tool_executor(
+            None,
+            tenant_id,
+            workspace_id,
+            api_key_resolver=fake_resolver,
+            http_client=client,
+        )
+        await executor(node, {"input": {}, "last_output": "", "context": {}})
+
+    assert resolver_called is False
+    assert len(captured_requests) == 1
+    assert "authorization" not in captured_requests[0].headers

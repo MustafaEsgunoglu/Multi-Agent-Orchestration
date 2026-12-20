@@ -74,6 +74,9 @@ class ToolNodeData(BaseNodeData):
     static_params: dict[str, Any] = Field(default_factory=dict)
     rag_collection_ids: list[UUID] = Field(default_factory=list)
     rag_top_k: int = Field(default=5, ge=1, le=20)
+    auth_api_key_id: UUID | None = None
+    auth_header_name: str = Field(default="Authorization", min_length=1, max_length=100)
+    auth_scheme: Literal["bearer", "raw", "none"] = "bearer"
 
 
 class RouterRoute(BaseModel):

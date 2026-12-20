@@ -23,7 +23,7 @@ from app.engine.mcp_client import (
 )
 
 if TYPE_CHECKING:
-    from app.engine.nodes import RagRetriever, ToolExecutor
+    from app.engine.nodes import ApiKeyResolver, RagRetriever, ToolExecutor
     from app.engine.state import WorkflowState
     from app.rag.retriever import RetrievedChunk
     from app.schemas.workflow import ToolNode
@@ -116,11 +116,33 @@ def _decrypt_auth_headers(server: McpServer, tenant_id: UUID) -> dict[str, str] 
     return {str(k): str(v) for k, v in data.items()}
 
 
+async def _resolve_tool_auth_headers(
+    node: ToolNode,
+    api_key_resolver: ApiKeyResolver | None,
+) -> dict[str, str]:
+    """Decrypt a ToolNode's referenced API key into an outgoing auth header."""
+    if (
+        node.data.auth_api_key_id is None
+        or node.data.auth_scheme == "none"
+        or api_key_resolver is None
+    ):
+        return {}
+    secret = await api_key_resolver(node.data.auth_api_key_id)
+    if not secret:
+        return {}
+    if node.data.auth_scheme == "bearer":
+        return {node.data.auth_header_name: f"Bearer {secret}"}
+    if node.data.auth_scheme == "raw":
+        return {node.data.auth_header_name: secret}
+    return {}
+
+
 def build_tool_executor(
     db: AsyncSession | None,
     tenant_id: UUID,
     workspace_id: UUID,
     *,
+    api_key_resolver: ApiKeyResolver | None = None,
     rag_retriever: RagRetriever | None = None,
     http_client: httpx.AsyncClient | None = None,
 ) -> ToolExecutor:
@@ -206,9 +228,14 @@ def build_tool_executor(
                 raise ValueError("ToolNode 'openapi' requires operation_name.")
 
             spec_url = node.data.openapi_spec_url
+            auth_headers = await _resolve_tool_auth_headers(node, api_key_resolver)
             cached = openapi_cache.get(spec_url)
             if cached is None:
-                spec, base_url = await fetch_openapi_spec(spec_url, http_client=http_client)
+                spec, base_url = await fetch_openapi_spec(
+                    spec_url,
+                    auth_headers=auth_headers,
+                    http_client=http_client,
+                )
                 tools = parse_openapi_spec(spec, base_url=base_url)
                 openapi_cache[spec_url] = (tools, base_url)
             else:
@@ -219,7 +246,12 @@ def build_tool_executor(
                 raise ValueError(f"OpenAPI operation '{node.data.operation_name}' not found.")
 
             resolved_args = resolve_template_params(dict(node.data.static_params or {}), state)
-            res = await invoke_openapi_tool(tool, resolved_args, http_client=http_client)
+            res = await invoke_openapi_tool(
+                tool,
+                resolved_args,
+                auth_headers=auth_headers,
+                http_client=http_client,
+            )
             return {
                 "tool_kind": "openapi",
                 "operation": node.data.operation_name,
@@ -236,6 +268,13 @@ def build_tool_executor(
                 if isinstance(params.get("headers"), dict)
                 else {}
             )
+            auth_headers = await _resolve_tool_auth_headers(node, api_key_resolver)
+            if auth_headers:
+                auth_keys_lower = {k.lower() for k in auth_headers}
+                headers = {
+                    k: v for k, v in headers.items() if k.lower() not in auth_keys_lower
+                }
+                headers.update(auth_headers)
             json_body = params.get("body") if "body" in params else None
 
             owns_client = http_client is None

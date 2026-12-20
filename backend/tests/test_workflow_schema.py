@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from uuid import uuid4
+
 import pytest
 from pydantic import ValidationError
 
-from app.schemas.workflow import WorkflowDefinition
+from app.schemas.workflow import ToolNodeData, WorkflowDefinition
 
 
 def _sample_multi_agent_workflow() -> dict:
@@ -105,3 +107,33 @@ def test_self_loop_is_rejected() -> None:
     raw["edges"].append({"id": "e_loop", "source": "agent_research", "target": "agent_research"})
     with pytest.raises(ValidationError, match="self-loop"):
         WorkflowDefinition.model_validate(raw)
+
+
+def test_tool_node_data_auth_fields_defaults_and_custom_values() -> None:
+    default_data = ToolNodeData(label="HTTP Call", tool_kind="http")
+    assert default_data.auth_api_key_id is None
+    assert default_data.auth_header_name == "Authorization"
+    assert default_data.auth_scheme == "bearer"
+
+    key_id = uuid4()
+    custom_data = ToolNodeData(
+        label="Authed HTTP",
+        tool_kind="http",
+        auth_api_key_id=key_id,
+        auth_header_name="X-API-Key",
+        auth_scheme="raw",
+    )
+    assert custom_data.auth_api_key_id == key_id
+    assert custom_data.auth_header_name == "X-API-Key"
+    assert custom_data.auth_scheme == "raw"
+
+    none_scheme = ToolNodeData(
+        label="No Auth",
+        tool_kind="openapi",
+        auth_api_key_id=key_id,
+        auth_scheme="none",
+    )
+    assert none_scheme.auth_scheme == "none"
+
+    with pytest.raises(ValidationError):
+        ToolNodeData(label="Bad Scheme", tool_kind="http", auth_scheme="basic")  # type: ignore[arg-type]

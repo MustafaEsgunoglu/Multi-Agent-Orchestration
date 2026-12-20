@@ -12,14 +12,17 @@ from uuid import UUID
 from sqlalchemy import select
 
 from app.core.crypto import decrypt_secret
+from app.core.tenant import TenantContext
 from app.db.base import get_session_factory
 from app.db.models import ApiKey, DocumentChunk, ExecutionRun, KnowledgeDocument, RunStep, Workflow
 from app.db.rls import set_tenant_context
 from app.engine.compiler import compile_workflow
 from app.engine.nodes import ExecutionRuntime
+from app.engine.tool_runtime import build_agent_tool_provider, build_tool_executor
+from app.rag.catalog import resolve_embedding_config
 from app.rag.chunker import chunk_text
 from app.rag.parser import parse_document_bytes
-from app.rag.retriever import LiteLLMEmbeddingClient
+from app.rag.retriever import LiteLLMEmbeddingClient, RetrievedChunk, hybrid_retrieve_chunks
 from app.workers.celery_app import celery_app
 
 
@@ -143,14 +146,53 @@ async def _execute_workflow_bg(
             if key_id is None:
                 return None
             rec = await db.scalar(
-                select(ApiKey).where(ApiKey.id == key_id, ApiKey.tenant_id == tenant_id)
+                select(ApiKey).where(
+                    ApiKey.id == key_id,
+                    ApiKey.tenant_id == tenant_id,
+                    ApiKey.workspace_id == workspace_id,
+                )
             )
             return decrypt_secret(rec.encrypted_key, aad=str(tenant_id)) if rec else None
+
+        worker_ctx = TenantContext(
+            user_id=UUID(int=0),
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            role="owner",
+        )
+
+        async def rag_retriever(
+            query: str,
+            top_k: int,
+            collection_ids: list[UUID],
+        ) -> list[RetrievedChunk]:
+            emb_cfg = await resolve_embedding_config(db, worker_ctx)
+            embedding_model, api_key, embedding_dimensions = (
+                emb_cfg if emb_cfg is not None else (None, None, None)
+            )
+            return await hybrid_retrieve_chunks(
+                db,
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                query=query,
+                top_k=top_k,
+                collection_ids=collection_ids or None,
+                api_key=api_key,
+                embedding_model=embedding_model,
+                embedding_dimensions=embedding_dimensions,
+            )
 
         runtime = ExecutionRuntime(
             tenant_id=tenant_id,
             workspace_id=workspace_id,
             api_key_resolver=resolve_key,
+            rag_retriever=rag_retriever,
+            tool_executor=build_tool_executor(
+                db, tenant_id, workspace_id, rag_retriever=rag_retriever
+            ),
+            agent_tool_provider=build_agent_tool_provider(
+                db, tenant_id, workspace_id
+            ),
         )
         compiled = compile_workflow(workflow.definition, runtime)
         result = await compiled.ainvoke(input_payload, thread_id=str(run.id))

@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -16,7 +17,8 @@ from app.core.crypto import encrypt_secret
 from app.core.tenant import TenantContext, get_current_tenant_context
 from app.db.models import McpServer
 from app.db.rls import get_tenant_db
-from app.engine.mcp_client import parse_openapi_spec
+from app.engine.mcp_client import MCPClient, fetch_openapi_spec, parse_openapi_spec
+from app.engine.tool_runtime import _decrypt_auth_headers, _load_active_mcp_server
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 
@@ -43,7 +45,8 @@ class McpServerResponse(BaseModel):
 
 
 class OpenApiImportRequest(BaseModel):
-    spec: dict[str, Any]
+    spec: dict[str, Any] | None = None
+    spec_url: str | None = None
     base_url: str | None = None
 
 
@@ -114,10 +117,79 @@ async def delete_mcp_server(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@router.get("/mcp-servers/{server_id}/tools")
+async def list_mcp_server_tools(
+    server_id: UUID,
+    ctx: TenantContext = Depends(get_current_tenant_context),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> dict[str, Any]:
+    """Discover tools from an active workspace-scoped MCP server."""
+    try:
+        server = await _load_active_mcp_server(db, ctx.tenant_id, ctx.workspace_id, server_id)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Active MCP server not found.",
+        ) from None
+
+    headers = _decrypt_auth_headers(server, ctx.tenant_id)
+    client = MCPClient(
+        transport=server.transport,  # type: ignore[arg-type]
+        endpoint_or_command=server.endpoint_or_command,
+        auth_headers=headers,
+    )
+    try:
+        tools = await client.list_tools()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to list tools from MCP server: {exc}",
+        ) from None
+
+    return {
+        "server_id": str(server.id),
+        "tool_count": len(tools),
+        "tools": [
+            {
+                "name": t.name,
+                "description": t.description,
+                "parameters_schema": t.parameters_schema,
+                "metadata": t.metadata,
+            }
+            for t in tools
+        ],
+    }
+
+
 @router.post("/openapi/preview-tools")
 async def preview_openapi_tools(payload: OpenApiImportRequest) -> dict[str, Any]:
     """Statelessly convert an OpenAPI/Swagger spec into DynamicToolSpec definitions."""
-    tools = parse_openapi_spec(payload.spec, base_url=payload.base_url)
+    if payload.spec is None and not payload.spec_url:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Provide either 'spec' or 'spec_url'.",
+        )
+
+    if payload.spec_url:
+        try:
+            spec, derived_base_url = await fetch_openapi_spec(payload.spec_url)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from None
+        except httpx.HTTPError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Failed to fetch OpenAPI specification: {exc}",
+            ) from None
+        resolved_base = payload.base_url or derived_base_url
+    else:
+        assert payload.spec is not None
+        spec = payload.spec
+        resolved_base = payload.base_url
+
+    tools = parse_openapi_spec(spec, base_url=resolved_base)
     return {
         "tool_count": len(tools),
         "tools": [

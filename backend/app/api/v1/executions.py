@@ -24,6 +24,7 @@ from app.db.rls import get_tenant_db
 from app.engine.compiler import compile_workflow
 from app.engine.nodes import ExecutionRuntime, RagRetriever
 from app.engine.pool_resolver import resolve_workflow_pool_nodes
+from app.engine.tool_runtime import build_agent_tool_provider, build_tool_executor
 from app.rag.catalog import resolve_embedding_config
 from app.rag.retriever import RetrievedChunk, hybrid_retrieve_chunks
 from app.schemas.execution import (
@@ -104,6 +105,22 @@ async def _load_workflow(
     return workflow
 
 
+def _build_runtime(db: AsyncSession, ctx: TenantContext) -> ExecutionRuntime:
+    rag_retriever = _make_rag_retriever(db, ctx)
+    return ExecutionRuntime(
+        tenant_id=ctx.tenant_id,
+        workspace_id=ctx.workspace_id,
+        api_key_resolver=_make_api_key_resolver(db, ctx),
+        rag_retriever=rag_retriever,
+        tool_executor=build_tool_executor(
+            db, ctx.tenant_id, ctx.workspace_id, rag_retriever=rag_retriever
+        ),
+        agent_tool_provider=build_agent_tool_provider(
+            db, ctx.tenant_id, ctx.workspace_id
+        ),
+    )
+
+
 def _format_sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
 
@@ -132,12 +149,7 @@ async def execute_workflow(
     db.add(run)
     await db.flush()
 
-    runtime = ExecutionRuntime(
-        tenant_id=ctx.tenant_id,
-        workspace_id=ctx.workspace_id,
-        api_key_resolver=_make_api_key_resolver(db, ctx),
-        rag_retriever=_make_rag_retriever(db, ctx),
-    )
+    runtime = _build_runtime(db, ctx)
     resolved_def = await resolve_workflow_pool_nodes(db, ctx, workflow.definition)
     compiled = compile_workflow(
         resolved_def,
@@ -209,12 +221,7 @@ async def stream_workflow_execution(
     db.add(run)
     await db.flush()
 
-    runtime = ExecutionRuntime(
-        tenant_id=ctx.tenant_id,
-        workspace_id=ctx.workspace_id,
-        api_key_resolver=_make_api_key_resolver(db, ctx),
-        rag_retriever=_make_rag_retriever(db, ctx),
-    )
+    runtime = _build_runtime(db, ctx)
     resolved_def = await resolve_workflow_pool_nodes(db, ctx, workflow.definition)
     compiled = compile_workflow(
         resolved_def,
@@ -262,12 +269,7 @@ async def resume_human_approval_run(
         )
 
     workflow = await _load_workflow(db, ctx, run.workflow_id)
-    runtime = ExecutionRuntime(
-        tenant_id=ctx.tenant_id,
-        workspace_id=ctx.workspace_id,
-        api_key_resolver=_make_api_key_resolver(db, ctx),
-        rag_retriever=_make_rag_retriever(db, ctx),
-    )
+    runtime = _build_runtime(db, ctx)
     resolved_def = await resolve_workflow_pool_nodes(db, ctx, workflow.definition)
     compiled = compile_workflow(
         resolved_def,
@@ -368,9 +370,11 @@ async def stream_workflow_dev(payload: DevStreamRequest) -> StreamingResponse:
             detail="Dev-only endpoint is disabled outside development.",
         )
 
+    tid, wid = uuid4(), uuid4()
     runtime = ExecutionRuntime(
-        tenant_id=uuid4(),
-        workspace_id=uuid4(),
+        tenant_id=tid,
+        workspace_id=wid,
+        tool_executor=build_tool_executor(None, tid, wid),
     )
     compiled = compile_workflow(
         payload.definition,
@@ -411,7 +415,12 @@ async def resume_workflow_dev(payload: DevResumeRequest) -> dict[str, Any]:
             detail="Dev-only endpoint is disabled outside development.",
         )
 
-    runtime = ExecutionRuntime(tenant_id=uuid4(), workspace_id=uuid4())
+    tid, wid = uuid4(), uuid4()
+    runtime = ExecutionRuntime(
+        tenant_id=tid,
+        workspace_id=wid,
+        tool_executor=build_tool_executor(None, tid, wid),
+    )
     compiled = compile_workflow(
         payload.definition,
         runtime,

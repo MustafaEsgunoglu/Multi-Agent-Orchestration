@@ -11,9 +11,12 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from app.db.models import NodePool
+from app.core.oauth import grants_google_calendar
 from app.engine.llm import LiteLLMClient, LLMClient
 from app.rag.catalog import CatalogMatch
 from app.schemas.workflow import AgentNode, ToolNode, WorkflowDefinition
+
+GOOGLE_CALENDAR_API_PREFIX = "https://www.googleapis.com/calendar/"
 
 COPILOT_SYSTEM_PROMPT = """You are an expert Multi-Agent Workflow Architect.
 Given a user's natural language goal, produce a valid JSON object matching the canonical WorkflowDefinition schema.
@@ -44,6 +47,11 @@ STRICT RULES:
      - `oauth_connection_id`: optional UUID
      - `static_params`: dict supporting template tokens `{{last_output}}`, `{{input.*}}`, `{{context.*}}` (for `http`: `url`, `method`, `headers`, `params`, `body`).
 5. STRICT INTEGRATION ID RULE: ONLY reference `mcp_server_id` / `mcp_server_ids` listed in "Available MCP Servers" and `oauth_connection_id` listed in "Available OAuth2 Connections". NEVER invent UUIDs.
+6. `openapi_tools.spec_url` MUST point to a real OpenAPI 3.x or Swagger 2.x JSON document. Google Discovery URLs (`https://www.googleapis.com/discovery/...`) are NOT OpenAPI; for Google APIs use `http_tools` instead.
+7. Every "agent" node MUST have a task-specific `system_prompt`. If the agent uses tools, tell it to call the tool first and to never invent data when the tool returns an error or no results.
+8. GOOGLE CALENDAR (reading or summarizing events): use an "agent" node with exactly this `http_tools` entry:
+   {"name": "list_calendar_events", "description": "List events from the user's primary Google Calendar between timeMin and timeMax.", "method": "GET", "url": "https://www.googleapis.com/calendar/v3/calendars/primary/events", "auth_header_name": "Authorization", "auth_scheme": "bearer", "oauth_connection_id": null, "parameters_schema": {"type": "object", "properties": {"timeMin": {"type": "string", "description": "RFC3339 start with UTC offset, e.g. 2026-01-05T00:00:00+03:00"}, "timeMax": {"type": "string", "description": "RFC3339 end with UTC offset"}, "singleEvents": {"type": "string", "enum": ["true"]}, "orderBy": {"type": "string", "enum": ["startTime"]}, "maxResults": {"type": "integer", "description": "Maximum number of events, up to 250"}}, "required": ["timeMin", "timeMax", "singleEvents", "orderBy"]}}
+   Set `oauth_connection_id` to a listed connection with provider "google" whose scopes include a Google Calendar scope. If there is none, keep it null and say in "explanation" that the user must press the "Connect Google Calendar" button shown under this message before running. Do not mention OAuth or scopes.
 """
 
 
@@ -203,6 +211,29 @@ def _sanitize_integration_ids(
                 and node.data.oauth_connection_id not in valid_oauth_ids
             ):
                 node.data.oauth_connection_id = None
+
+
+def _attach_google_calendar_connection(
+    workflow: WorkflowDefinition,
+    connections: list[AvailableOAuthConnection],
+) -> None:
+    """Point calendar tools at a connected Google account instead of relying on the LLM."""
+    usable = [
+        conn.id
+        for conn in connections
+        if conn.status == "connected" and grants_google_calendar(conn.provider, conn.scopes)
+    ]
+    if not usable:
+        return
+    for node in workflow.nodes:
+        if isinstance(node, AgentNode):
+            for tool in node.data.http_tools:
+                if (
+                    tool.url.startswith(GOOGLE_CALENDAR_API_PREFIX)
+                    and tool.auth_api_key_id is None
+                    and tool.oauth_connection_id not in usable
+                ):
+                    tool.oauth_connection_id = usable[0]
 
 
 def _extract_catalog_description(match: CatalogMatch) -> str | None:
@@ -386,6 +417,7 @@ async def generate_workflow_from_prompt(
                 valid_mcp_ids=valid_mcp_ids,
                 valid_oauth_ids=valid_oauth_ids,
             )
+            _attach_google_calendar_connection(workflow, available_oauth_connections or [])
             explanation = str(
                 parsed.get("explanation") or "Generated multi-agent workflow from prompt."
             )

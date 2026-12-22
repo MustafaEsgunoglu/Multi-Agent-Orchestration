@@ -830,6 +830,18 @@ export async function authorizeOAuthConnection(
   return res.json();
 }
 
+export async function connectGoogleCalendar(
+  returnTo: string,
+): Promise<OAuthAuthorizeResponse & { connection_id: string }> {
+  const res = await fetch(`${API_BASE}/integrations/google-calendar/connect`, {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify({ return_to: returnTo }),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to connect Google Calendar"));
+  return res.json();
+}
+
 export async function refreshOAuthConnection(id: string): Promise<OAuthConnectionRecord> {
   const res = await fetch(`${API_BASE}/integrations/oauth-connections/${id}/refresh`, {
     method: "POST",

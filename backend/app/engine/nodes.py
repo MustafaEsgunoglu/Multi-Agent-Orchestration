@@ -6,6 +6,7 @@ import json
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -291,6 +292,17 @@ def build_agent_node(
             )
             allowed_tool_names = {s.name for s in specs}
             openai_tools = [dynamic_tool_to_openai_schema(s) for s in specs]
+
+        if has_api_tools and provider is not None and not openai_tools:
+            # Without this guard the LLM would answer with no tools and could fabricate data.
+            raise ValueError(
+                f"Agent '{node.data.label}' has OpenAPI/HTTP tools configured but no callable "
+                "operation was found. Check the spec URL and allowed operations."
+            )
+        if openai_tools:
+            # Tools often need absolute dates; the LLM has no clock of its own.
+            now = datetime.now().astimezone().isoformat(timespec="seconds")
+            messages[0]["content"] += f"\n\nCurrent date and time: {now}"
 
         prompt_tokens = 0
         completion_tokens = 0

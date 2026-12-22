@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Literal
 from uuid import UUID
 
@@ -24,6 +25,8 @@ from app.engine.copilot import (
 )
 from app.rag.catalog import ensure_catalog_synced, search_catalog
 from app.schemas.workflow import WorkflowDefinition
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/copilot", tags=["copilot"])
 
@@ -203,6 +206,13 @@ async def generate_workflow(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         ) from exc
+    except Exception as exc:  # noqa: BLE001 — unhandled 500s lack CORS headers ("Failed to fetch")
+        # Provider errors may echo credentials: expose and log only the error type.
+        logger.error("Copilot LLM call failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Copilot LLM call failed ({type(exc).__name__}). Check the provider, API key and backend packages.",
+        ) from None
 
     return _to_response(result)
 

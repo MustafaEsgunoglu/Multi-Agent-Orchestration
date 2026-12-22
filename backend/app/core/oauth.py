@@ -36,6 +36,22 @@ OAUTH_STATE_PURPOSE = "oauth_state"
 TOKEN_REFRESH_BUFFER_SECONDS = 60
 DEFAULT_STATE_TTL_SECONDS = 600
 
+GOOGLE_CALENDAR_READONLY_SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
+# Any of these scopes is enough to list calendar events.
+GOOGLE_CALENDAR_SCOPES = frozenset(
+    {
+        GOOGLE_CALENDAR_READONLY_SCOPE,
+        "https://www.googleapis.com/auth/calendar",
+        "https://www.googleapis.com/auth/calendar.events",
+        "https://www.googleapis.com/auth/calendar.events.readonly",
+    }
+)
+
+
+def grants_google_calendar(provider: str, scopes: Iterable[str]) -> bool:
+    """Return True when a connection's provider and scopes allow reading Google Calendar."""
+    return provider.strip().lower() == "google" and not GOOGLE_CALENDAR_SCOPES.isdisjoint(scopes)
+
 
 @dataclass(frozen=True, slots=True)
 class OAuthProviderPreset:

@@ -290,8 +290,13 @@ function WorkflowCanvasInner() {
         saveHandlerRef.current();
       }
     }
+    const onSaveRequest = () => saveHandlerRef.current();
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("workflow:save-request", onSaveRequest);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("workflow:save-request", onSaveRequest);
+    };
   }, []);
 
   function handleDragOver(e: DragEvent<HTMLDivElement>) {

@@ -20,6 +20,7 @@ import {
   useState,
 } from "react";
 
+import { GoogleCalendarConnect } from "@/components/copilot/GoogleCalendarConnect";
 import {
   generateWorkflowWithCopilot,
   type ReusedPoolNodeSummary,
@@ -311,6 +312,7 @@ export function CopilotPanel() {
                 <span>Generating workflow...</span>
               </div>
             )}
+            <GoogleCalendarConnect />
             <div ref={bottomRef} />
           </div>
 

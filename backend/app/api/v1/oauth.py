@@ -17,6 +17,7 @@ from app.core.config import get_settings
 from app.core.crypto import decrypt_secret, encrypt_secret
 from app.core.oauth import (
     DEFAULT_STATE_TTL_SECONDS,
+    GOOGLE_CALENDAR_READONLY_SCOPE,
     OAUTH_PROVIDER_PRESETS,
     _redact_secrets,
     build_authorization_url,
@@ -24,6 +25,7 @@ from app.core.oauth import (
     decode_oauth_state_token,
     exchange_code_for_tokens,
     generate_pkce_pair,
+    grants_google_calendar,
     refresh_oauth_token,
     validate_return_to,
 )
@@ -97,6 +99,10 @@ class OAuthAuthorizeRequest(BaseModel):
 class OAuthAuthorizeResponse(BaseModel):
     authorize_url: str
     expires_in: int = DEFAULT_STATE_TTL_SECONDS
+
+
+class GoogleCalendarConnectResponse(OAuthAuthorizeResponse):
+    connection_id: UUID
 
 
 def _to_connection_response(conn: OAuthConnection) -> OAuthConnectionResponse:
@@ -354,8 +360,74 @@ async def start_oauth_authorization(
         workspace_id=ctx.workspace_id,
     )
 
+    return _start_authorization(conn, ctx, payload.return_to if payload else None)
+
+
+@router.post("/google-calendar/connect", response_model=GoogleCalendarConnectResponse)
+async def connect_google_calendar(
+    payload: OAuthAuthorizeRequest | None = None,
+    ctx: TenantContext = Depends(get_current_tenant_context),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> GoogleCalendarConnectResponse:
+    """One-click Google Calendar connect using the platform's own Google OAuth client."""
+    preset = OAUTH_PROVIDER_PRESETS["google"]
+    if not preset.is_platform_configured():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google sign-in is not configured on this server.",
+        )
+
+    rows = await db.scalars(
+        select(OAuthConnection)
+        .where(
+            OAuthConnection.tenant_id == ctx.tenant_id,
+            OAuthConnection.workspace_id == ctx.workspace_id,
+        )
+        .order_by(OAuthConnection.created_at.desc())
+    )
+    # Reuse an existing connection so repeated clicks do not pile up duplicates.
+    conn = next(
+        (
+            row
+            for row in rows.all()
+            if not row.client_id and grants_google_calendar(row.provider, row.scopes or [])
+        ),
+        None,
+    )
+    if conn is None:
+        conn = OAuthConnection(
+            tenant_id=ctx.tenant_id,
+            workspace_id=ctx.workspace_id,
+            name="Google Calendar",
+            provider=preset.provider,
+            authorization_url=preset.authorization_url,
+            token_url=preset.token_url,
+            scopes=[GOOGLE_CALENDAR_READONLY_SCOPE],
+            token_type="Bearer",
+            status="pending",
+        )
+        db.add(conn)
+    elif conn.status != "connected":
+        conn.status = "pending"
+        conn.last_error = None
+    await db.flush()
+
+    started = _start_authorization(conn, ctx, payload.return_to if payload else None)
+    return GoogleCalendarConnectResponse(
+        connection_id=conn.id,
+        authorize_url=started.authorize_url,
+        expires_in=started.expires_in,
+    )
+
+
+def _start_authorization(
+    conn: OAuthConnection,
+    ctx: TenantContext,
+    return_to: str | None,
+) -> OAuthAuthorizeResponse:
+    """Build the provider consent URL with PKCE and a signed state for a connection."""
     try:
-        validated_return_to = validate_return_to(payload.return_to if payload else None)
+        validated_return_to = validate_return_to(return_to)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

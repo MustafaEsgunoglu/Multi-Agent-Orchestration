@@ -97,7 +97,7 @@ export default function AuthPage() {
                     required
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Mustafa Esgunoglu"
+                    placeholder="Jane Doe"
                     className="w-full bg-transparent px-2.5 py-2 text-slate-100 focus:outline-none"
                   />
                 </div>

@@ -220,6 +220,7 @@ export default function KnowledgeBasePage() {
         const col = pendingDelete.col;
         await deleteCollection(col.id);
         setSearchCollectionIds((prev) => prev.filter((id) => id !== col.id));
+        setUploadTargetCollectionId((prev) => (prev === col.id ? "" : prev));
         if (filter.type === "collection" && filter.id === col.id) {
           setFilter({ type: "all" });
         } else {

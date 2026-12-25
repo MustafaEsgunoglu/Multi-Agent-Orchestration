@@ -40,8 +40,8 @@ export default function RunsPage() {
     try {
       const data = await listExecutionRuns();
       setRuns(data);
-    } catch {
-      setError("Failed to load execution runs. Ensure the FastAPI backend (:8000) is running.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load execution runs.");
     } finally {
       setLoading(false);
     }

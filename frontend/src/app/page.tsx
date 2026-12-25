@@ -54,6 +54,20 @@ export default function DashboardPage() {
 
   useEffect(() => {
     void refreshWorkflows();
+
+    function handleAuthChanged() {
+      void refreshWorkflows();
+    }
+    function handleAuthExpired() {
+      setSignedIn(false);
+      setSavedWorkflows([]);
+    }
+    window.addEventListener("auth:changed", handleAuthChanged);
+    window.addEventListener("auth:expired", handleAuthExpired);
+    return () => {
+      window.removeEventListener("auth:changed", handleAuthChanged);
+      window.removeEventListener("auth:expired", handleAuthExpired);
+    };
   }, []);
 
   function handleRequestDelete(e: React.MouseEvent, wf: WorkflowRecord) {

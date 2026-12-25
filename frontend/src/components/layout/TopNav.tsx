@@ -15,6 +15,7 @@ import {
   UserMeRecord,
   WorkflowRecord,
 } from "@/lib/api";
+import { useIntegrationsStore } from "@/stores/integrationsStore";
 import { useKnowledgeStore } from "@/stores/knowledgeStore";
 import { useNodePoolStore } from "@/stores/nodePoolStore";
 import {
@@ -42,6 +43,7 @@ export function TopNav() {
   const [loadingList, setLoadingList] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [newWorkflowConfirmOpen, setNewWorkflowConfirmOpen] = useState(false);
+  const [pendingSwitchId, setPendingSwitchId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
@@ -49,8 +51,28 @@ export function TopNav() {
   useEffect(() => {
     const stored = window.localStorage.getItem(LAST_WORKFLOW_STORAGE_KEY);
     if (stored) setLastWorkflowId(stored);
-    void getMe().then(setUser);
+    void getMe()
+      .then(setUser)
+      .catch(() => setUser(null));
   }, [pathname]);
+
+  useEffect(() => {
+    function handleAuthExpired() {
+      clearStoredToken();
+      useIntegrationsStore.getState().reset();
+      useWorkflowStore.getState().reset();
+      useNodePoolStore.getState().reset();
+      useKnowledgeStore.getState().reset();
+      setUser(null);
+      setSavedWorkflows([]);
+      window.dispatchEvent(new CustomEvent("auth:changed"));
+      if (window.location.pathname !== "/auth") {
+        router.push("/auth");
+      }
+    }
+    window.addEventListener("auth:expired", handleAuthExpired);
+    return () => window.removeEventListener("auth:expired", handleAuthExpired);
+  }, [router]);
 
   useEffect(() => {
     if (activeWorkflowId) {
@@ -99,7 +121,19 @@ export function TopNav() {
 
   function handleSelectWorkflow(id: string) {
     setMenuOpen(false);
+    if (id === activeWorkflowId) return;
+    if (isDirty) {
+      setPendingSwitchId(id);
+      return;
+    }
     router.push(`/studio/${id}`);
+  }
+
+  function handleConfirmSwitchWorkflow() {
+    if (!pendingSwitchId) return;
+    const targetId = pendingSwitchId;
+    setPendingSwitchId(null);
+    router.push(`/studio/${targetId}`);
   }
 
   function handleNewWorkflow() {
@@ -121,10 +155,13 @@ export function TopNav() {
 
   function handleSignOut() {
     clearStoredToken();
+    useIntegrationsStore.getState().reset();
+    useWorkflowStore.getState().reset();
     useNodePoolStore.getState().reset();
     useKnowledgeStore.getState().reset();
     setUser(null);
     setSavedWorkflows([]);
+    window.dispatchEvent(new CustomEvent("auth:changed"));
     router.push("/");
     router.refresh();
   }
@@ -387,6 +424,17 @@ export function TopNav() {
         variant="warning"
         onConfirm={handleConfirmNewWorkflow}
         onCancel={() => setNewWorkflowConfirmOpen(false)}
+      />
+
+      <ConfirmModal
+        open={Boolean(pendingSwitchId)}
+        title="Unsaved Changes"
+        description="You have unsaved changes. Switch workflows anyway?"
+        confirmLabel="Switch Workflow"
+        cancelLabel="Cancel"
+        variant="warning"
+        onConfirm={handleConfirmSwitchWorkflow}
+        onCancel={() => setPendingSwitchId(null)}
       />
     </header>
   );

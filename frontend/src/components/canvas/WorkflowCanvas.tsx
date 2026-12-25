@@ -122,6 +122,36 @@ function WorkflowCanvasInner() {
   const [runPanelExpanded, setRunPanelExpanded] = useState(true);
   const [isDragOver, setIsDragOver] = useState(false);
 
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const simulationRunIdRef = useRef(0);
+  const prevWorkflowIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      streamAbortRef.current?.abort();
+      streamAbortRef.current = null;
+      simulationRunIdRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevWorkflowIdRef.current === null) {
+      prevWorkflowIdRef.current = activeWorkflowId;
+      return;
+    }
+    if (prevWorkflowIdRef.current !== activeWorkflowId) {
+      prevWorkflowIdRef.current = activeWorkflowId;
+      streamAbortRef.current?.abort();
+      streamAbortRef.current = null;
+      simulationRunIdRef.current += 1;
+      setLiveOutput(null);
+      setLiveArtifacts([]);
+      setAttachments([]);
+      setPendingApproval(null);
+      setToast(null);
+    }
+  }, [activeWorkflowId]);
+
   function openApprovalModal(
     mode: "saved" | "dev",
     runOrThreadId: string,
@@ -148,6 +178,7 @@ function WorkflowCanvasInner() {
     editedOutput?: string,
   ) {
     if (!pendingApproval) return;
+    const prevApprovalNodeId = pendingApproval.nodeId;
     setResuming(true);
     try {
       if (pendingApproval.mode === "saved") {
@@ -156,19 +187,48 @@ function WorkflowCanvasInner() {
           edited_output: editedOutput,
         });
         for (const step of resumed.steps ?? []) {
-          setNodeStatus(step.node_id, step.status === "failed" ? "failed" : "completed");
+          setNodeStatus(
+            step.node_id,
+            step.status === "failed"
+              ? "failed"
+              : step.status === "waiting_approval"
+                ? "waiting_approval"
+                : "completed",
+          );
         }
-        setNodeStatus(pendingApproval.nodeId, "completed");
-        const out = resumed.output_payload?.result;
-        if (out) setLiveOutput(String(out));
-        const savedArtifacts = extractArtifacts(resumed.output_payload?.artifacts);
-        if (savedArtifacts.length > 0) setLiveArtifacts(savedArtifacts);
+        if (resumed.status === "waiting_for_approval" && resumed.interrupt_payload) {
+          if (action !== "reject") setNodeStatus(prevApprovalNodeId, "completed");
+          const pausedId = String(resumed.interrupt_payload.node_id || "");
+          if (pausedId) setNodeStatus(pausedId, "waiting_approval");
+          setLiveOutput(String(resumed.interrupt_payload.last_output || ""));
+          openApprovalModal("saved", resumed.id, resumed.interrupt_payload);
+          setToast({
+            kind: "ok",
+            text: `Resumed (${action}); run #${resumed.id.slice(0, 8)} paused at Human Approval (${pausedId}).`,
+          });
+        } else if (resumed.status === "failed") {
+          if (action === "reject") setNodeStatus(prevApprovalNodeId, "failed");
+          const errMsg = String(resumed.output_payload?.error || "Workflow execution failed.");
+          const out = resumed.output_payload?.result;
+          if (out) setLiveOutput(String(out));
+          setToast({
+            kind: "err",
+            text: `Run #${resumed.id.slice(0, 8)} failed: ${errMsg}`,
+          });
+          setPendingApproval(null);
+        } else {
+          if (action !== "reject") setNodeStatus(prevApprovalNodeId, "completed");
+          const out = resumed.output_payload?.result;
+          if (out) setLiveOutput(String(out));
+          const savedArtifacts = extractArtifacts(resumed.output_payload?.artifacts);
+          if (savedArtifacts.length > 0) setLiveArtifacts(savedArtifacts);
+          setToast({
+            kind: "ok",
+            text: `Resumed (${action}) & completed run #${resumed.id.slice(0, 8)}!`,
+          });
+          setPendingApproval(null);
+        }
         setRunSummary(resumed.total_tokens, Number(resumed.estimated_cost_usd), false);
-        setToast({
-          kind: "ok",
-          text: `Resumed (${action}) & completed run #${resumed.id.slice(0, 8)}!`,
-        });
-        setPendingApproval(null);
       } else {
         const exported = exportDefinition();
         if (!exported.ok) {
@@ -182,19 +242,48 @@ function WorkflowCanvasInner() {
           edited_output: editedOutput,
         });
         for (const step of resumed.step_metrics ?? []) {
-          setNodeStatus(step.node_id, "completed");
+          setNodeStatus(
+            step.node_id,
+            step.status === "failed"
+              ? "failed"
+              : step.status === "waiting_approval"
+                ? "waiting_approval"
+                : "completed",
+          );
         }
-        setNodeStatus(pendingApproval.nodeId, "completed");
-        const out = resumed.output?.result;
-        if (out) setLiveOutput(String(out));
-        const devArtifacts = extractArtifacts(resumed.output?.artifacts);
-        if (devArtifacts.length > 0) setLiveArtifacts(devArtifacts);
+        if (resumed.status === "waiting_for_approval" && resumed.interrupt_payload) {
+          if (action !== "reject") setNodeStatus(prevApprovalNodeId, "completed");
+          const pausedId = String(resumed.interrupt_payload.node_id || "");
+          if (pausedId) setNodeStatus(pausedId, "waiting_approval");
+          setLiveOutput(String(resumed.interrupt_payload.last_output || ""));
+          openApprovalModal("dev", resumed.thread_id, resumed.interrupt_payload);
+          setToast({
+            kind: "ok",
+            text: `Resumed (${action}); paused at Human Approval (${pausedId}).`,
+          });
+        } else if (resumed.status === "failed") {
+          if (action === "reject") setNodeStatus(prevApprovalNodeId, "failed");
+          const errMsg = String(resumed.output?.error || "Workflow execution failed.");
+          const out = resumed.output?.result;
+          if (out) setLiveOutput(String(out));
+          setToast({
+            kind: "err",
+            text: `Run failed: ${errMsg}`,
+          });
+          setPendingApproval(null);
+        } else {
+          if (action !== "reject") setNodeStatus(prevApprovalNodeId, "completed");
+          const out = resumed.output?.result;
+          if (out) setLiveOutput(String(out));
+          const devArtifacts = extractArtifacts(resumed.output?.artifacts);
+          if (devArtifacts.length > 0) setLiveArtifacts(devArtifacts);
+          setToast({
+            kind: "ok",
+            text: `Resumed (${action}) & completed: ${resumed.total_tokens} tokens ($${Number(resumed.total_cost_usd).toFixed(6)})`,
+          });
+          setPendingApproval(null);
+        }
         setRunSummary(resumed.total_tokens, Number(resumed.total_cost_usd), false);
-        setToast({
-          kind: "ok",
-          text: `Resumed (${action}) & completed: ${resumed.total_tokens} tokens ($${Number(resumed.total_cost_usd).toFixed(6)})`,
-        });
-        setPendingApproval(null);
       }
     } catch (err) {
       setToast({
@@ -206,18 +295,18 @@ function WorkflowCanvasInner() {
     }
   }
 
-  async function persistWorkflow(asCopy: boolean) {
+  async function persistWorkflow(asCopy: boolean): Promise<boolean> {
     if (!getStoredToken()) {
       setToast({
         kind: "err",
         text: "Sign in first (top-right Sign In button) to save workflows to Supabase.",
       });
-      return;
+      return false;
     }
     const exported = exportDefinition();
     if (!exported.ok) {
       setToast({ kind: "err", text: `Cannot save invalid graph: ${exported.error}` });
-      return;
+      return false;
     }
     const baseName = workflowName.trim() || "Untitled Workflow";
     setSaving(true);
@@ -253,6 +342,7 @@ function WorkflowCanvasInner() {
             : `Created & saved '${created.name}' in Supabase!`,
         });
       }
+      return true;
     } catch (err) {
       setToast({
         kind: "err",
@@ -263,6 +353,7 @@ function WorkflowCanvasInner() {
               ? "Failed to save workflow copy"
               : "Failed to save workflow",
       });
+      return false;
     } finally {
       setSaving(false);
     }
@@ -344,9 +435,14 @@ function WorkflowCanvasInner() {
   }
 
   function handleResetRun() {
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+    simulationRunIdRef.current += 1;
     resetRunOverlay();
+    setRunSummary(0, 0, false);
     setLiveOutput(null);
     setLiveArtifacts([]);
+    setPendingApproval(null);
     setToast(null);
   }
 
@@ -369,14 +465,26 @@ function WorkflowCanvasInner() {
   }
 
   async function handleLiveRun() {
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+    simulationRunIdRef.current += 1;
+
     const exported = exportDefinition();
     if (!exported.ok) {
       setToast({ kind: "err", text: exported.error });
       return;
     }
+
+    const isSaved = Boolean(getStoredToken()) && UUID_REGEX.test(activeWorkflowId);
+    if (isSaved && isDirty) {
+      const savedOk = await persistWorkflow(false);
+      if (!savedOk) return;
+    }
+
     resetRunOverlay();
     setLiveOutput(null);
     setLiveArtifacts([]);
+    setPendingApproval(null);
     setRunPanelExpanded(true);
     setRunSummary(0, 0, true);
 
@@ -386,12 +494,19 @@ function WorkflowCanvasInner() {
     };
 
     // If signed in and working on a saved Supabase workflow, persist run & steps to DB!
-    if (getStoredToken() && UUID_REGEX.test(activeWorkflowId)) {
+    if (isSaved) {
       setToast({ kind: "ok", text: "Executing saved workflow & recording run..." });
       try {
         const run = await executeWorkflowOnBackend(activeWorkflowId, runInput);
         for (const step of run.steps ?? []) {
-          setNodeStatus(step.node_id, step.status === "failed" ? "failed" : "completed");
+          setNodeStatus(
+            step.node_id,
+            step.status === "failed"
+              ? "failed"
+              : step.status === "waiting_approval"
+                ? "waiting_approval"
+                : "completed",
+          );
         }
         if (run.status === "waiting_for_approval" && run.interrupt_payload) {
           const pausedId = String(run.interrupt_payload.node_id || "");
@@ -401,6 +516,14 @@ function WorkflowCanvasInner() {
           setToast({
             kind: "ok",
             text: `Saved run #${run.id.slice(0, 8)} paused at Human Approval (${pausedId}).`,
+          });
+        } else if (run.status === "failed") {
+          const errMsg = String(run.output_payload?.error || "Workflow execution failed.");
+          const out = run.output_payload?.result;
+          if (out) setLiveOutput(String(out));
+          setToast({
+            kind: "err",
+            text: `Saved run #${run.id.slice(0, 8)} failed: ${errMsg}`,
           });
         } else {
           const out = run.output_payload?.result;
@@ -426,59 +549,73 @@ function WorkflowCanvasInner() {
 
     setToast({ kind: "ok", text: "Running live LangGraph workflow..." });
 
+    const abortController = new AbortController();
+    streamAbortRef.current = abortController;
+
     let latestTokens = 0;
     let latestCost = 0;
     try {
-      await streamDevWorkflowRun(exported.definition, runInput, (event, data) => {
-        if (event === "node_completed") {
-          const nodeId = String(data.node_id || "");
-          if (nodeId) setNodeStatus(nodeId, "completed");
-          if (typeof data.total_tokens === "number") latestTokens = data.total_tokens;
-          if (typeof data.total_cost_usd === "number") latestCost = data.total_cost_usd;
-          if (typeof data.last_output === "string" && data.last_output) {
-            setLiveOutput(data.last_output);
+      await streamDevWorkflowRun(
+        exported.definition,
+        runInput,
+        (event, data) => {
+          if (event === "node_completed") {
+            const nodeId = String(data.node_id || "");
+            if (nodeId) setNodeStatus(nodeId, "completed");
+            if (typeof data.total_tokens === "number") latestTokens = data.total_tokens;
+            if (typeof data.total_cost_usd === "number") latestCost = data.total_cost_usd;
+            if (typeof data.last_output === "string" && data.last_output) {
+              setLiveOutput(data.last_output);
+            }
+            const stepArtifacts = extractArtifacts(data.artifacts);
+            if (stepArtifacts.length > 0) {
+              setLiveArtifacts((prev) => mergeArtifacts(prev, stepArtifacts));
+            }
+            setRunSummary(latestTokens, latestCost, true);
+          } else if (event === "human_approval_required") {
+            const intr = data.interrupt as Record<string, unknown> | undefined;
+            const threadId = String(data.thread_id || "");
+            const nodeId = String(intr?.node_id || "");
+            if (nodeId) setNodeStatus(nodeId, "waiting_approval");
+            if (intr && threadId) {
+              openApprovalModal("dev", threadId, intr);
+            }
+            setToast({
+              kind: "ok",
+              text: `Paused at Human Approval (${nodeId}) — waiting for your decision.`,
+            });
+          } else if (event === "run_completed") {
+            const out = data.output as Record<string, unknown> | undefined;
+            if (out?.result) setLiveOutput(String(out.result));
+            const finalArtifacts = extractArtifacts(out?.artifacts);
+            if (finalArtifacts.length > 0) {
+              setLiveArtifacts(finalArtifacts);
+            }
+            latestTokens = Number(data.total_tokens ?? latestTokens);
+            latestCost = Number(data.total_cost_usd ?? latestCost);
+            setToast({
+              kind: "ok",
+              text: `Live run completed: ${latestTokens} tokens ($${latestCost.toFixed(6)})`,
+            });
+          } else if (event === "run_failed") {
+            setToast({ kind: "err", text: `Run failed: ${String(data.error || "Unknown error")}` });
           }
-          const stepArtifacts = extractArtifacts(data.artifacts);
-          if (stepArtifacts.length > 0) {
-            setLiveArtifacts((prev) => mergeArtifacts(prev, stepArtifacts));
-          }
-          setRunSummary(latestTokens, latestCost, true);
-        } else if (event === "human_approval_required") {
-          const intr = data.interrupt as Record<string, unknown> | undefined;
-          const threadId = String(data.thread_id || "");
-          const nodeId = String(intr?.node_id || "");
-          if (nodeId) setNodeStatus(nodeId, "waiting_approval");
-          if (intr && threadId) {
-            openApprovalModal("dev", threadId, intr);
-          }
-          setToast({
-            kind: "ok",
-            text: `Paused at Human Approval (${nodeId}) — waiting for your decision.`,
-          });
-        } else if (event === "run_completed") {
-          const out = data.output as Record<string, unknown> | undefined;
-          if (out?.result) setLiveOutput(String(out.result));
-          const finalArtifacts = extractArtifacts(out?.artifacts);
-          if (finalArtifacts.length > 0) {
-            setLiveArtifacts(finalArtifacts);
-          }
-          latestTokens = Number(data.total_tokens ?? latestTokens);
-          latestCost = Number(data.total_cost_usd ?? latestCost);
-          setToast({
-            kind: "ok",
-            text: `Live run completed: ${latestTokens} tokens ($${latestCost.toFixed(6)})`,
-          });
-        } else if (event === "run_failed") {
-          setToast({ kind: "err", text: `Run failed: ${String(data.error || "Unknown error")}` });
-        }
-      });
+        },
+        abortController.signal,
+      );
     } catch (err) {
+      if (abortController.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+        return;
+      }
       setToast({
         kind: "err",
         text: err instanceof Error ? err.message : "Live execution failed",
       });
     } finally {
-      setRunSummary(latestTokens, latestCost, false);
+      if (streamAbortRef.current === abortController) {
+        streamAbortRef.current = null;
+        setRunSummary(latestTokens, latestCost, false);
+      }
     }
   }
 
@@ -494,11 +631,18 @@ function WorkflowCanvasInner() {
         kind: "ok",
         text: `Valid graph (${res.node_count} nodes, ${res.edge_count} edges, limit=${res.recursion_limit})`,
       });
-    } catch {
-      setToast({
-        kind: "ok",
-        text: `Zod schema valid (${exported.definition.nodes.length} nodes). Start backend API for server-side check.`,
-      });
+    } catch (err) {
+      if (err instanceof TypeError) {
+        setToast({
+          kind: "ok",
+          text: `Zod schema valid (${exported.definition.nodes.length} nodes). Start backend API for server-side check.`,
+        });
+      } else {
+        setToast({
+          kind: "err",
+          text: err instanceof Error ? err.message : "Validation failed.",
+        });
+      }
     }
   }
 
@@ -508,6 +652,7 @@ function WorkflowCanvasInner() {
       setToast({ kind: "err", text: exported.error });
       return;
     }
+    const simId = ++simulationRunIdRef.current;
     resetRunOverlay();
     setRunSummary(0, 0, true);
     setToast({ kind: "ok", text: "Simulating live LangGraph execution overlay..." });
@@ -515,8 +660,10 @@ function WorkflowCanvasInner() {
     let tokens = 0;
     let cost = 0;
     for (const node of exported.definition.nodes) {
+      if (simulationRunIdRef.current !== simId) return;
       setNodeStatus(node.id, node.type === "human_approval" ? "waiting_approval" : "running");
       await new Promise((r) => setTimeout(r, 420));
+      if (simulationRunIdRef.current !== simId) return;
       if (node.type === "agent" || node.type === "supervisor") {
         tokens += 320;
         cost = Number((cost + 0.0012).toFixed(6));
@@ -524,6 +671,7 @@ function WorkflowCanvasInner() {
       setNodeStatus(node.id, "completed");
       setRunSummary(tokens, cost, true);
     }
+    if (simulationRunIdRef.current !== simId) return;
     setRunSummary(tokens, cost, false);
     setToast({ kind: "ok", text: `Preview completed: ${tokens} tokens ($${cost.toFixed(4)})` });
   }

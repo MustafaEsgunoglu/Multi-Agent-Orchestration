@@ -1,6 +1,6 @@
 "use client";
 
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useEffect } from "react";
 
 import { NodePalette } from "@/components/canvas/NodePalette";
@@ -16,6 +16,7 @@ const UUID_REGEX =
 
 export default function StudioPage() {
   const params = useParams<{ workflowId: string }>();
+  const router = useRouter();
   const createNewWorkflow = useWorkflowStore((s) => s.createNewWorkflow);
   const loadTemplateById = useWorkflowStore((s) => s.loadTemplateById);
   const loadSavedWorkflow = useWorkflowStore((s) => s.loadSavedWorkflow);
@@ -42,22 +43,36 @@ export default function StudioPage() {
     const wfId = params?.workflowId;
     if (!wfId) return;
 
+    let cancelled = false;
+
     if (wfId === "new") {
       createNewWorkflow();
     } else if (UUID_REGEX.test(wfId) && getStoredToken()) {
+      const store = useWorkflowStore.getState();
+      if (store.activeWorkflowId === wfId && !store.isDirty) {
+        return;
+      }
       void getWorkflowById(wfId)
-        .then((rec) =>
+        .then((rec) => {
+          if (cancelled) return;
           loadSavedWorkflow({
             id: rec.id,
             name: rec.name,
             definition: rec.definition,
-          }),
-        )
-        .catch(() => loadTemplateById("starter"));
+          });
+        })
+        .catch(() => {
+          if (cancelled) return;
+          router.replace("/studio/starter");
+        });
     } else {
       loadTemplateById(wfId);
     }
-  }, [params?.workflowId, createNewWorkflow, loadTemplateById, loadSavedWorkflow]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [params?.workflowId, router, createNewWorkflow, loadTemplateById, loadSavedWorkflow]);
 
   return (
     <div className="flex h-[calc(100vh-3.5rem)] w-full overflow-hidden">

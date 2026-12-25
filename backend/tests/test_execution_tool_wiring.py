@@ -330,12 +330,24 @@ async def test_execute_workflow_bg_wires_rag_tool_and_agent_provider() -> None:
         )
     )
 
-    def fake_compile(definition, runtime):
+    def fake_compile(definition, runtime, checkpointer=None):
         captured_runtime["runtime"] = runtime
         return fake_compiled
 
+    mock_engine = MagicMock()
+    mock_engine.dispose = AsyncMock()
+
     with (
-        patch.object(worker_tasks, "get_session_factory", return_value=mock_session_factory),
+        patch.object(
+            worker_tasks,
+            "_create_worker_session_factory",
+            return_value=(mock_engine, mock_session_factory),
+        ),
+        patch.object(
+            worker_tasks,
+            "resolve_workflow_pool_nodes",
+            new=AsyncMock(side_effect=lambda _db, _ctx, defn: defn),
+        ),
         patch.object(worker_tasks, "set_tenant_context", new=AsyncMock()),
         patch.object(worker_tasks, "compile_workflow", side_effect=fake_compile),
     ):

@@ -110,6 +110,16 @@ class InMemoryTenantSession:
         for item in (*self.node_pool, *self.workflows, *self.catalog_entries):
             item.updated_at = now
 
+    def begin(self) -> Any:
+        class _NoopTx:
+            async def __aenter__(self) -> None:
+                return None
+
+            async def __aexit__(self, *args: Any) -> None:
+                return None
+
+        return _NoopTx()
+
     async def commit(self) -> None:
         await self.flush()
 
@@ -213,6 +223,8 @@ class InMemoryTenantSession:
                 cols = list(stmt.selected_columns)
                 if len(cols) == 1 and cols[0].name == "id":
                     return _FakeResult([r.id for r in matched])
+                if len(cols) == 2 and [c.name for c in cols] == ["id", "node_type"]:
+                    return _FakeResult([(r.id, r.node_type) for r in matched])
                 return _FakeResult(matched)
 
             if from_tables == ["workflows"]:
@@ -694,7 +706,19 @@ async def test_execution_endpoints_resolve_live_pool_nodes(monkeypatch: pytest.M
         captured_defs.append(definition)
         return _FakeCompiled()
 
+    class _FakeSessionCM:
+        async def __aenter__(self) -> InMemoryTenantSession:
+            return db
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+    async def _noop_set_tenant_context(*args: Any, **kwargs: Any) -> None:
+        return None
+
     monkeypatch.setattr("app.api.v1.executions.compile_workflow", _fake_compile)
+    monkeypatch.setattr("app.api.v1.executions.get_session_factory", lambda: (lambda: _FakeSessionCM()))
+    monkeypatch.setattr("app.api.v1.executions.set_tenant_context", _noop_set_tenant_context)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         exec_resp = await client.post(f"/api/v1/workflows/{wf_id}/execute", json={"input": {"task": "hi"}})

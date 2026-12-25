@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.crypto import decrypt_secret
 from app.core.tenant import TenantContext, get_current_tenant_context
-from app.db.models import ApiKey, McpServer, NodePool, OAuthConnection
+from app.db.models import ApiKey, KnowledgeCollection, McpServer, NodePool, OAuthConnection
 from app.db.rls import get_tenant_db
 from app.engine.copilot import (
     AvailableMcpServer,
@@ -187,6 +187,34 @@ async def generate_workflow(
         for row in oauth_rows
     ]
 
+    api_key_id_rows = (
+        (
+            await db.execute(
+                select(ApiKey.id).where(
+                    ApiKey.tenant_id == ctx.tenant_id,
+                    ApiKey.workspace_id == ctx.workspace_id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    valid_api_key_ids = {str(kid) for kid in api_key_id_rows}
+
+    collection_id_rows = (
+        (
+            await db.execute(
+                select(KnowledgeCollection.id).where(
+                    KnowledgeCollection.tenant_id == ctx.tenant_id,
+                    KnowledgeCollection.workspace_id == ctx.workspace_id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    valid_collection_ids = {str(cid) for cid in collection_id_rows}
+
     try:
         result = await generate_workflow_from_prompt(
             payload.prompt,
@@ -199,6 +227,8 @@ async def generate_workflow(
             pool_nodes_by_id=pool_nodes_by_id,
             available_mcp_servers=available_mcp_servers,
             available_oauth_connections=available_oauth_connections,
+            valid_api_key_ids=valid_api_key_ids,
+            valid_collection_ids=valid_collection_ids,
             force_new=payload.force_new,
         )
     except CopilotGenerationError as exc:

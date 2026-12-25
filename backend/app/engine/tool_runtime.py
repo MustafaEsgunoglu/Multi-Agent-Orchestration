@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import json
 import re
 from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import httpx
@@ -454,7 +455,7 @@ def build_tool_executor(
                 if raw_secret and raw_secret in str(exc):
                     raise RuntimeError(_redact_secret(str(exc), raw_secret)) from None
                 raise
-            if not res.get("ok") and raw_secret:
+            if raw_secret:
                 res["output"] = _redact_value(res.get("output"), raw_secret)
             return {
                 "tool_kind": "openapi",
@@ -501,7 +502,7 @@ def build_tool_executor(
                     if "application/json" in content_type.lower() and response.content
                     else response.text
                 )
-                if not response.is_success and raw_secret:
+                if raw_secret:
                     body = _redact_value(body, raw_secret)
                 return {
                     "tool_kind": "http",
@@ -540,30 +541,35 @@ def build_tool_executor(
                 )
             client = image_client or LiteLLMClient()
 
-            if operation == "edit":
-                source = _find_latest_image_source(state)
-                if source is None:
-                    raise ValueError(
-                        "Image edit requires an attached or previously generated image."
+            try:
+                if operation == "edit":
+                    source = _find_latest_image_source(state)
+                    if source is None:
+                        raise ValueError(
+                            "Image edit requires an attached or previously generated image."
+                        )
+                    src_mime, image_bytes = _decode_data_url(str(source["data_url"]))
+                    src_filename = str(source.get("filename") or "input.png")
+                    img_res = await client.aimage_edit(
+                        model=model,
+                        prompt=prompt,
+                        image_bytes=image_bytes,
+                        filename=src_filename,
+                        content_type=src_mime,
+                        api_key=api_key,
+                        size=size,
                     )
-                src_mime, image_bytes = _decode_data_url(str(source["data_url"]))
-                src_filename = str(source.get("filename") or "input.png")
-                img_res = await client.aimage_edit(
-                    model=model,
-                    prompt=prompt,
-                    image_bytes=image_bytes,
-                    filename=src_filename,
-                    content_type=src_mime,
-                    api_key=api_key,
-                    size=size,
-                )
-            else:
-                img_res = await client.aimage_generate(
-                    model=model,
-                    prompt=prompt,
-                    api_key=api_key,
-                    size=size,
-                )
+                else:
+                    img_res = await client.aimage_generate(
+                        model=model,
+                        prompt=prompt,
+                        api_key=api_key,
+                        size=size,
+                    )
+            except Exception as exc:
+                if api_key and api_key in str(exc):
+                    raise RuntimeError(_redact_secret(str(exc), api_key)) from None
+                raise
 
             artifact = {
                 "id": str(uuid4()),
@@ -860,7 +866,7 @@ class DefaultAgentToolProvider:
                 if raw_secret and raw_secret in str(exc):
                     raise RuntimeError(_redact_secret(str(exc), raw_secret)) from None
                 raise
-            if not res.get("ok") and raw_secret:
+            if raw_secret:
                 res["output"] = _redact_value(res.get("output"), raw_secret)
             return res
 
@@ -872,7 +878,7 @@ class DefaultAgentToolProvider:
         for p_name in placeholders:
             if p_name not in remaining:
                 raise ValueError(f"Missing required path parameter '{p_name}'.")
-            url = url.replace(f"{{{p_name}}}", str(remaining.pop(p_name)))
+            url = url.replace(f"{{{p_name}}}", quote(str(remaining.pop(p_name)), safe=""))
         url = validate_http_url(url)
 
         method = spec.method.upper()
@@ -915,7 +921,7 @@ class DefaultAgentToolProvider:
                 if "application/json" in content_type.lower() and response.content
                 else response.text
             )
-            if not response.is_success and raw_secret:
+            if raw_secret:
                 body = _redact_value(body, raw_secret)
             return {
                 "status_code": response.status_code,

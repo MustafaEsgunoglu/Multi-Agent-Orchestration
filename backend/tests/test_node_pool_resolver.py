@@ -44,6 +44,9 @@ class _FakeExecuteResult:
     def scalars(self) -> _FakeScalarResult:
         return _FakeScalarResult(self._items)
 
+    def all(self) -> list[Any]:
+        return list(self._items)
+
 
 class FakeAsyncSession:
     """Minimal AsyncSession test double verifying tenant-scoped queries and DML."""
@@ -78,8 +81,10 @@ class FakeAsyncSession:
                     continue
                 matched.append(row)
 
-            # Handle select(NodePool.id) vs select(NodePool)
+            # Handle select(NodePool.id, NodePool.node_type), select(NodePool.id), vs select(NodePool)
             cols = list(stmt.selected_columns)
+            if len(cols) == 2 and [c.name for c in cols] == ["id", "node_type"]:
+                return _FakeExecuteResult([(r.id, r.node_type) for r in matched])
             if len(cols) == 1 and cols[0].name == "id":
                 return _FakeExecuteResult([r.id for r in matched])
             return _FakeExecuteResult(matched)

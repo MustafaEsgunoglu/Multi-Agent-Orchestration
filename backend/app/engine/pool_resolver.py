@@ -104,16 +104,19 @@ async def sync_workflow_node_usages(
         node.pool_node_id for node in definition.nodes if node.pool_node_id is not None
     }
     if candidate_pool_ids:
-        stmt = select(NodePool.id).where(
+        stmt = select(NodePool.id, NodePool.node_type).where(
             NodePool.id.in_(candidate_pool_ids),
             NodePool.tenant_id == ctx.tenant_id,
             NodePool.workspace_id == ctx.workspace_id,
         )
         result = await db.execute(stmt)
-        valid_pool_ids = set(result.scalars().all())
+        valid_pool_types = {pool_id: pool_type for pool_id, pool_type in result.all()}
 
         for node in definition.nodes:
-            if node.pool_node_id is not None and node.pool_node_id in valid_pool_ids:
+            if (
+                node.pool_node_id is not None
+                and valid_pool_types.get(node.pool_node_id) == node.type
+            ):
                 db.add(
                     WorkflowNodeUsage(
                         tenant_id=ctx.tenant_id,

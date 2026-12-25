@@ -14,7 +14,7 @@ from app.db.models import NodePool
 from app.core.oauth import grants_google_calendar
 from app.engine.llm import LiteLLMClient, LLMClient
 from app.rag.catalog import CatalogMatch
-from app.schemas.workflow import AgentNode, ToolNode, WorkflowDefinition
+from app.schemas.workflow import AgentNode, RouterNode, SupervisorNode, ToolNode, WorkflowDefinition
 
 GOOGLE_CALENDAR_API_PREFIX = "https://www.googleapis.com/calendar/"
 
@@ -177,27 +177,65 @@ def _sanitize_integration_ids(
     *,
     valid_mcp_ids: set[UUID] | None,
     valid_oauth_ids: set[UUID] | None,
+    valid_api_key_ids: set[str] | None = None,
+    valid_collection_ids: set[str] | None = None,
 ) -> None:
-    """Strip hallucinated or out-of-workspace MCP and OAuth2 UUIDs."""
+    """Strip hallucinated or out-of-workspace MCP, OAuth2, API key, and RAG collection IDs."""
+    valid_api_key_strs = (
+        {str(k) for k in valid_api_key_ids} if valid_api_key_ids is not None else None
+    )
+    valid_collection_strs = (
+        {str(c) for c in valid_collection_ids} if valid_collection_ids is not None else None
+    )
     for node in workflow.nodes:
-        if isinstance(node, AgentNode):
+        if isinstance(node, (SupervisorNode, RouterNode)):
+            if (
+                valid_api_key_strs is not None
+                and node.data.api_key_id is not None
+                and str(node.data.api_key_id) not in valid_api_key_strs
+            ):
+                node.data.api_key_id = None
+        elif isinstance(node, AgentNode):
+            if (
+                valid_api_key_strs is not None
+                and node.data.api_key_id is not None
+                and str(node.data.api_key_id) not in valid_api_key_strs
+            ):
+                node.data.api_key_id = None
+            if valid_collection_strs is not None:
+                node.data.rag_collection_ids = [
+                    cid for cid in node.data.rag_collection_ids if str(cid) in valid_collection_strs
+                ]
             if valid_mcp_ids is not None:
                 node.data.mcp_server_ids = [
                     mid for mid in node.data.mcp_server_ids if mid in valid_mcp_ids
                 ]
-            if valid_oauth_ids is not None:
-                for openapi_tool in node.data.openapi_tools:
-                    if (
-                        openapi_tool.oauth_connection_id is not None
-                        and openapi_tool.oauth_connection_id not in valid_oauth_ids
-                    ):
-                        openapi_tool.oauth_connection_id = None
-                for http_tool in node.data.http_tools:
-                    if (
-                        http_tool.oauth_connection_id is not None
-                        and http_tool.oauth_connection_id not in valid_oauth_ids
-                    ):
-                        http_tool.oauth_connection_id = None
+            for openapi_tool in node.data.openapi_tools:
+                if (
+                    valid_oauth_ids is not None
+                    and openapi_tool.oauth_connection_id is not None
+                    and openapi_tool.oauth_connection_id not in valid_oauth_ids
+                ):
+                    openapi_tool.oauth_connection_id = None
+                if (
+                    valid_api_key_strs is not None
+                    and openapi_tool.auth_api_key_id is not None
+                    and str(openapi_tool.auth_api_key_id) not in valid_api_key_strs
+                ):
+                    openapi_tool.auth_api_key_id = None
+            for http_tool in node.data.http_tools:
+                if (
+                    valid_oauth_ids is not None
+                    and http_tool.oauth_connection_id is not None
+                    and http_tool.oauth_connection_id not in valid_oauth_ids
+                ):
+                    http_tool.oauth_connection_id = None
+                if (
+                    valid_api_key_strs is not None
+                    and http_tool.auth_api_key_id is not None
+                    and str(http_tool.auth_api_key_id) not in valid_api_key_strs
+                ):
+                    http_tool.auth_api_key_id = None
         elif isinstance(node, ToolNode):
             if (
                 valid_mcp_ids is not None
@@ -211,6 +249,16 @@ def _sanitize_integration_ids(
                 and node.data.oauth_connection_id not in valid_oauth_ids
             ):
                 node.data.oauth_connection_id = None
+            if (
+                valid_api_key_strs is not None
+                and node.data.auth_api_key_id is not None
+                and str(node.data.auth_api_key_id) not in valid_api_key_strs
+            ):
+                node.data.auth_api_key_id = None
+            if valid_collection_strs is not None:
+                node.data.rag_collection_ids = [
+                    cid for cid in node.data.rag_collection_ids if str(cid) in valid_collection_strs
+                ]
 
 
 def _attach_google_calendar_connection(
@@ -310,6 +358,8 @@ async def generate_workflow_from_prompt(
     pool_nodes_by_id: dict[UUID, NodePool] | None = None,
     available_mcp_servers: list[AvailableMcpServer] | None = None,
     available_oauth_connections: list[AvailableOAuthConnection] | None = None,
+    valid_api_key_ids: set[str] | None = None,
+    valid_collection_ids: set[str] | None = None,
     force_new: bool = False,
 ) -> CopilotResult:
     """Generate or reuse a canonical WorkflowDefinition with pool hydration and retries."""
@@ -416,6 +466,8 @@ async def generate_workflow_from_prompt(
                 workflow,
                 valid_mcp_ids=valid_mcp_ids,
                 valid_oauth_ids=valid_oauth_ids,
+                valid_api_key_ids=valid_api_key_ids,
+                valid_collection_ids=valid_collection_ids,
             )
             _attach_google_calendar_connection(workflow, available_oauth_connections or [])
             explanation = str(

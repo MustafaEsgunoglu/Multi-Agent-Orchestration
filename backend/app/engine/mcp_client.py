@@ -9,7 +9,7 @@ import os
 import shlex
 from dataclasses import dataclass, field
 from typing import Any, Literal
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 from uuid import uuid4
 
 import httpx
@@ -190,12 +190,22 @@ def parse_openapi_spec(
             path_params: list[str] = []
             query_params: list[str] = []
 
+            has_json_body = False
             for param in operation.get("parameters") or []:
                 if not isinstance(param, dict) or not param.get("name"):
                     continue
                 p_name = str(param["name"])
                 p_in = str(param.get("in", "query"))
                 p_schema = param.get("schema") or {"type": "string"}
+                if p_in == "body":
+                    has_json_body = True
+                    properties["body"] = {
+                        **p_schema,
+                        "description": str(param.get("description", "")),
+                    }
+                    if param.get("required"):
+                        required.append("body")
+                    continue
                 properties[p_name] = {
                     **p_schema,
                     "description": str(param.get("description", "")),
@@ -208,7 +218,6 @@ def parse_openapi_spec(
                     query_params.append(p_name)
 
             request_body = operation.get("requestBody")
-            has_json_body = False
             if isinstance(request_body, dict):
                 json_content = (request_body.get("content") or {}).get("application/json")
                 if isinstance(json_content, dict) and isinstance(json_content.get("schema"), dict):
@@ -258,10 +267,10 @@ async def invoke_openapi_tool(
     for p_name in meta.get("path_params", []):
         if p_name not in arguments:
             raise ValueError(f"Missing required path parameter '{p_name}'.")
-        path = path.replace(f"{{{p_name}}}", str(arguments[p_name]))
+        path = path.replace(f"{{{p_name}}}", quote(str(arguments[p_name]), safe=""))
 
     base_url = str(meta.get("base_url", "")).rstrip("/")
-    url = f"{base_url}{path}"
+    url = validate_http_url(f"{base_url}{path}")
     query = {k: arguments[k] for k in meta.get("query_params", []) if k in arguments}
     json_body = arguments.get("body") if meta.get("has_json_body") else None
     headers = dict(auth_headers or {})
@@ -278,7 +287,9 @@ async def invoke_openapi_tool(
         )
         content_type = response.headers.get("content-type", "")
         body: Any = (
-            response.json() if "application/json" in content_type else response.text
+            response.json()
+            if "application/json" in content_type.lower() and response.content
+            else response.text
         )
         return {
             "status_code": response.status_code,
@@ -309,6 +320,7 @@ class MCPClient:
         self._timeout = timeout
 
     async def _rpc_sse(self, method: str, params: dict[str, Any] | None = None) -> Any:
+        validate_http_url(self.endpoint_or_command)
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
@@ -348,7 +360,9 @@ class MCPClient:
                 should_fallback = True
             else:
                 init_resp.raise_for_status()
-                init_data = self._parse_json_or_sse_response(init_resp)
+                init_data = self._parse_json_or_sse_response(
+                    init_resp, expected_id=init_payload.get("id")
+                )
                 if "error" in init_data and init_data["error"] is not None:
                     raise RuntimeError(f"MCP error: {init_data['error']}")
                 session_id = init_resp.headers.get("mcp-session-id")
@@ -371,7 +385,9 @@ class MCPClient:
                     headers=session_headers,
                 )
                 response.raise_for_status()
-                data = self._parse_json_or_sse_response(response)
+                data = self._parse_json_or_sse_response(
+                    response, expected_id=target_payload.get("id")
+                )
                 if "error" in data and data["error"] is not None:
                     raise RuntimeError(f"MCP error: {data['error']}")
                 return data.get("result", {})
@@ -384,6 +400,7 @@ class MCPClient:
         return {}
 
     async def _rpc_legacy_sse(self, method: str, params: dict[str, Any] | None = None) -> Any:
+        validate_http_url(self.endpoint_or_command)
         sse_headers = {
             "Accept": "text/event-stream",
             **self._auth_headers,
@@ -473,7 +490,7 @@ class MCPClient:
 
                 if target_resp.status_code == 200 and target_resp.content:
                     try:
-                        data = self._parse_json_or_sse_response(target_resp)
+                        data = self._parse_json_or_sse_response(target_resp, expected_id=req_id)
                     except ValueError:
                         data = None
                     if isinstance(data, dict) and (
@@ -507,15 +524,27 @@ class MCPClient:
                 await client.aclose()
 
     @staticmethod
-    def _parse_json_or_sse_response(response: httpx.Response) -> dict[str, Any]:
+    def _parse_json_or_sse_response(
+        response: httpx.Response,
+        expected_id: Any = None,
+    ) -> dict[str, Any]:
         content_type = response.headers.get("content-type", "")
-        if "text/event-stream" in content_type:
+        if "text/event-stream" in content_type.lower():
+            last_payload: dict[str, Any] | None = None
             for line in response.text.splitlines():
                 if line.startswith("data:"):
                     raw = line[len("data:") :].strip()
-                    if raw:
-                        return json.loads(raw)
-            return {}
+                    if not raw:
+                        continue
+                    try:
+                        parsed = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if isinstance(parsed, dict):
+                        last_payload = parsed
+                        if expected_id is not None and str(parsed.get("id")) == str(expected_id):
+                            return parsed
+            return last_payload if last_payload is not None else {}
         return response.json()
 
     async def _rpc_stdio(self, method: str, params: dict[str, Any] | None = None) -> Any:
@@ -525,7 +554,7 @@ class MCPClient:
             *args,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
         )
         assert proc.stdin is not None and proc.stdout is not None
         stdin = proc.stdin

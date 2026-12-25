@@ -35,9 +35,13 @@ interface IntegrationsStoreState {
   toolsByServerId: Record<string, DiscoveredToolRecord[]>;
   loadingKeys: boolean;
   loadingServers: boolean;
+  loadingOAuthPresets: boolean;
+  loadingOAuthConnections: boolean;
   loadingOAuth: boolean;
   discoveringServerId: string | null;
   error: string | null;
+
+  reset: () => void;
 
   fetchApiKeys: () => Promise<void>;
   addApiKey: (payload: {
@@ -105,9 +109,27 @@ export const useIntegrationsStore = create<IntegrationsStoreState>((set) => ({
   toolsByServerId: {},
   loadingKeys: false,
   loadingServers: false,
+  loadingOAuthPresets: false,
+  loadingOAuthConnections: false,
   loadingOAuth: false,
   discoveringServerId: null,
   error: null,
+
+  reset: () =>
+    set({
+      apiKeys: [],
+      mcpServers: [],
+      oauthPresets: [],
+      oauthConnections: [],
+      toolsByServerId: {},
+      loadingKeys: false,
+      loadingServers: false,
+      loadingOAuthPresets: false,
+      loadingOAuthConnections: false,
+      loadingOAuth: false,
+      discoveringServerId: null,
+      error: null,
+    }),
 
   fetchApiKeys: async () => {
     set({ loadingKeys: true, error: null });
@@ -233,24 +255,48 @@ export const useIntegrationsStore = create<IntegrationsStoreState>((set) => ({
   },
 
   fetchOAuthPresets: async () => {
-    set({ loadingOAuth: true, error: null });
+    set((state) => ({
+      loadingOAuthPresets: true,
+      loadingOAuth: true || state.loadingOAuthConnections,
+      error: null,
+    }));
     try {
       const oauthPresets = await listOAuthPresets();
-      set({ oauthPresets, loadingOAuth: false });
+      set((state) => ({
+        oauthPresets,
+        loadingOAuthPresets: false,
+        loadingOAuth: state.loadingOAuthConnections,
+      }));
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed to load OAuth2 presets";
-      set({ error: message, loadingOAuth: false });
+      set((state) => ({
+        error: message,
+        loadingOAuthPresets: false,
+        loadingOAuth: state.loadingOAuthConnections,
+      }));
     }
   },
 
   fetchOAuthConnections: async () => {
-    set({ loadingOAuth: true, error: null });
+    set((state) => ({
+      loadingOAuthConnections: true,
+      loadingOAuth: state.loadingOAuthPresets || true,
+      error: null,
+    }));
     try {
       const oauthConnections = await listOAuthConnections();
-      set({ oauthConnections, loadingOAuth: false });
+      set((state) => ({
+        oauthConnections,
+        loadingOAuthConnections: false,
+        loadingOAuth: state.loadingOAuthPresets,
+      }));
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed to load OAuth2 connections";
-      set({ error: message, loadingOAuth: false });
+      set((state) => ({
+        error: message,
+        loadingOAuthConnections: false,
+        loadingOAuth: state.loadingOAuthPresets,
+      }));
     }
   },
 

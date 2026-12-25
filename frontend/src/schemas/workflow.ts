@@ -27,11 +27,11 @@ const BaseNodeDataSchema = z.object({
 });
 
 const LLMConfigSchema = z.object({
-  provider: ProviderSchema.default("openai"),
-  model: z.string().min(1).max(120).default("gpt-4o-mini"),
+  provider: ProviderSchema.default("deepseek"),
+  model: z.string().min(1).max(120).default("deepseek-chat"),
   api_key_id: z.string().uuid().nullable().optional(),
   temperature: z.number().min(0).max(2).default(0.2),
-  max_tokens: z.number().int().min(1).max(128000).nullable().optional(),
+  max_tokens: z.number().int().min(1).max(128000).nullable().default(2048),
 });
 
 export const StartNodeDataSchema = BaseNodeDataSchema.extend({
@@ -116,8 +116,8 @@ export const RouterRouteSchema = z.object({
 
 export const RouterNodeDataSchema = BaseNodeDataSchema.extend({
   mode: z.enum(["llm", "expression"]).default("llm"),
-  provider: ProviderSchema.default("openai"),
-  model: z.string().min(1).max(120).default("gpt-4o-mini"),
+  provider: ProviderSchema.default("deepseek"),
+  model: z.string().min(1).max(120).default("deepseek-chat"),
   api_key_id: z.string().uuid().nullable().optional(),
   routes: z.array(RouterRouteSchema).default([]),
 });
@@ -178,7 +178,111 @@ export const WorkflowDefinitionSchema = z
     }),
     variables: z.record(z.unknown()).default({}),
   })
-  .strict();
+  .strict()
+  .superRefine((def, ctx) => {
+    const nodeMap = new Map<string, (typeof def.nodes)[number]>();
+    const startIds = new Set<string>();
+    const endIds = new Set<string>();
+
+    def.nodes.forEach((node, index) => {
+      if (nodeMap.has(node.id)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Duplicate node id detected: '${node.id}'.`,
+          path: ["nodes", index, "id"],
+        });
+      }
+      nodeMap.set(node.id, node);
+      if (node.type === "start") {
+        startIds.add(node.id);
+      } else if (node.type === "end") {
+        endIds.add(node.id);
+      }
+    });
+
+    if (startIds.size !== 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Workflow must contain exactly one 'start' node (found ${startIds.size}).`,
+        path: ["nodes"],
+      });
+    }
+    if (endIds.size < 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Workflow must contain at least one 'end' node.",
+        path: ["nodes"],
+      });
+    }
+
+    const seenEdges = new Set<string>();
+    def.edges.forEach((edge, index) => {
+      if (seenEdges.has(edge.id)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Duplicate edge id detected: '${edge.id}'.`,
+          path: ["edges", index, "id"],
+        });
+      }
+      seenEdges.add(edge.id);
+
+      if (!nodeMap.has(edge.source)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Edge '${edge.id}' references unknown source node '${edge.source}'.`,
+          path: ["edges", index, "source"],
+        });
+      }
+      if (!nodeMap.has(edge.target)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Edge '${edge.id}' references unknown target node '${edge.target}'.`,
+          path: ["edges", index, "target"],
+        });
+      }
+      if (edge.source === edge.target) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Edge '${edge.id}' cannot form a self-loop on node '${edge.source}'.`,
+          path: ["edges", index],
+        });
+      }
+      if (startIds.has(edge.target)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Edge '${edge.id}' cannot target the 'start' node '${edge.target}'.`,
+          path: ["edges", index, "target"],
+        });
+      }
+      if (endIds.has(edge.source)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Edge '${edge.id}' cannot originate from an 'end' node '${edge.source}'.`,
+          path: ["edges", index, "source"],
+        });
+      }
+    });
+
+    def.nodes.forEach((node, nodeIndex) => {
+      if (node.type === "supervisor") {
+        node.data.managed_agent_ids.forEach((managedId, managedIndex) => {
+          if (!nodeMap.has(managedId)) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: `Supervisor '${node.id}' references unknown managed node '${managedId}'.`,
+              path: ["nodes", nodeIndex, "data", "managed_agent_ids", managedIndex],
+            });
+          } else if (managedId === node.id) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: `Supervisor '${node.id}' cannot manage itself.`,
+              path: ["nodes", nodeIndex, "data", "managed_agent_ids", managedIndex],
+            });
+          }
+        });
+      }
+    });
+  });
 
 export type AgentOpenApiToolBinding = z.infer<typeof AgentOpenApiToolBindingSchema>;
 export type AgentHttpToolSpec = z.infer<typeof AgentHttpToolSpecSchema>;

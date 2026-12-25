@@ -30,10 +30,30 @@ function getAuthHeaders(): HeadersInit {
   };
 }
 
+function handleAuthStatus(status: number): void {
+  if (status === 401) {
+    clearStoredToken();
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("auth:expired"));
+    }
+  }
+}
+
+async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const res = await fetch(input, init);
+  if (!res.ok) {
+    handleAuthStatus(res.status);
+  }
+  return res;
+}
+
 async function parseError(res: Response, fallback: string): Promise<string> {
   const err = await res.json().catch(() => ({ detail: res.statusText }));
-  if (typeof err.detail === "string") return err.detail;
-  if (err.detail) return JSON.stringify(err.detail);
+  if (err && typeof err === "object" && "detail" in err) {
+    const detail = (err as { detail: unknown }).detail;
+    if (typeof detail === "string") return detail;
+    if (detail) return JSON.stringify(detail);
+  }
   return fallback;
 }
 
@@ -292,8 +312,11 @@ export async function getMe(): Promise<UserMeRecord | null> {
     headers: getAuthHeaders(),
     cache: "no-store",
   });
-  if (res.status === 401) {
+  if (res.status === 401 || res.status === 404) {
     clearStoredToken();
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("auth:expired"));
+    }
     return null;
   }
   if (!res.ok) return null;
@@ -301,7 +324,7 @@ export async function getMe(): Promise<UserMeRecord | null> {
 }
 
 export async function listWorkflows(): Promise<WorkflowRecord[]> {
-  const res = await fetch(`${API_BASE}/workflows`, {
+  const res = await apiFetch(`${API_BASE}/workflows`, {
     headers: getAuthHeaders(),
     cache: "no-store",
   });
@@ -310,7 +333,7 @@ export async function listWorkflows(): Promise<WorkflowRecord[]> {
 }
 
 export async function getWorkflowById(workflowId: string): Promise<WorkflowRecord> {
-  const res = await fetch(`${API_BASE}/workflows/${workflowId}`, {
+  const res = await apiFetch(`${API_BASE}/workflows/${workflowId}`, {
     headers: getAuthHeaders(),
     cache: "no-store",
   });
@@ -323,7 +346,7 @@ export async function createWorkflow(payload: {
   description?: string | null;
   definition: WorkflowDefinition;
 }): Promise<WorkflowRecord> {
-  const res = await fetch(`${API_BASE}/workflows`, {
+  const res = await apiFetch(`${API_BASE}/workflows`, {
     method: "POST",
     headers: getAuthHeaders(),
     body: JSON.stringify(payload),
@@ -340,7 +363,7 @@ export async function updateWorkflow(
     definition?: WorkflowDefinition;
   },
 ): Promise<WorkflowRecord> {
-  const res = await fetch(`${API_BASE}/workflows/${workflowId}`, {
+  const res = await apiFetch(`${API_BASE}/workflows/${workflowId}`, {
     method: "PATCH",
     headers: getAuthHeaders(),
     body: JSON.stringify(payload),
@@ -350,7 +373,7 @@ export async function updateWorkflow(
 }
 
 export async function deleteWorkflowRecord(workflowId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/workflows/${workflowId}`, {
+  const res = await apiFetch(`${API_BASE}/workflows/${workflowId}`, {
     method: "DELETE",
     headers: getAuthHeaders(),
   });
@@ -361,7 +384,7 @@ export async function executeWorkflowOnBackend(
   workflowId: string,
   input: Record<string, unknown>,
 ): Promise<ExecutionRunRecord> {
-  const res = await fetch(`${API_BASE}/workflows/${workflowId}/execute`, {
+  const res = await apiFetch(`${API_BASE}/workflows/${workflowId}/execute`, {
     method: "POST",
     headers: getAuthHeaders(),
     body: JSON.stringify({ input }),
@@ -374,7 +397,7 @@ export async function resumeExecutionRun(
   runId: string,
   payload: { action: "approve" | "reject" | "edit"; edited_output?: string },
 ): Promise<ExecutionRunRecord> {
-  const res = await fetch(`${API_BASE}/runs/${runId}/resume`, {
+  const res = await apiFetch(`${API_BASE}/runs/${runId}/resume`, {
     method: "POST",
     headers: getAuthHeaders(),
     body: JSON.stringify(payload),
@@ -429,7 +452,7 @@ export async function listNodePool(params?: {
   if (params?.q?.trim()) search.set("q", params.q.trim());
   if (params?.node_type) search.set("node_type", params.node_type);
   const qs = search.toString();
-  const res = await fetch(`${API_BASE}/node-pool${qs ? `?${qs}` : ""}`, {
+  const res = await apiFetch(`${API_BASE}/node-pool${qs ? `?${qs}` : ""}`, {
     headers: getAuthHeaders(),
     cache: "no-store",
   });
@@ -444,7 +467,7 @@ export async function createPoolNode(payload: {
   config: Record<string, unknown>;
   tags?: string[];
 }): Promise<NodePoolRecord> {
-  const res = await fetch(`${API_BASE}/node-pool`, {
+  const res = await apiFetch(`${API_BASE}/node-pool`, {
     method: "POST",
     headers: getAuthHeaders(),
     body: JSON.stringify(payload),
@@ -462,7 +485,7 @@ export async function updatePoolNode(
     tags?: string[];
   },
 ): Promise<NodePoolRecord> {
-  const res = await fetch(`${API_BASE}/node-pool/${poolNodeId}`, {
+  const res = await apiFetch(`${API_BASE}/node-pool/${poolNodeId}`, {
     method: "PATCH",
     headers: getAuthHeaders(),
     body: JSON.stringify(payload),
@@ -472,7 +495,7 @@ export async function updatePoolNode(
 }
 
 export async function deletePoolNode(poolNodeId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/node-pool/${poolNodeId}`, {
+  const res = await apiFetch(`${API_BASE}/node-pool/${poolNodeId}`, {
     method: "DELETE",
     headers: getAuthHeaders(),
   });
@@ -487,7 +510,8 @@ export async function generateWorkflowWithCopilot(payload: {
   force_new?: boolean;
   current_workflow_id?: string | null;
 }): Promise<CopilotGenerateResponse> {
-  const endpoint = getStoredToken()
+  const isAuthenticated = Boolean(getStoredToken());
+  const endpoint = isAuthenticated
     ? `${API_BASE}/copilot/generate`
     : `${API_BASE}/copilot/generate-dev`;
 
@@ -500,12 +524,15 @@ export async function generateWorkflowWithCopilot(payload: {
       ...payload,
     }),
   });
-  if (!res.ok) throw new Error(await parseError(res, "Copilot generation failed"));
+  if (!res.ok) {
+    if (isAuthenticated) handleAuthStatus(res.status);
+    throw new Error(await parseError(res, "Copilot generation failed"));
+  }
   return res.json();
 }
 
 export async function listExecutionRuns(): Promise<ExecutionRunRecord[]> {
-  const res = await fetch(`${API_BASE}/runs`, {
+  const res = await apiFetch(`${API_BASE}/runs`, {
     headers: getAuthHeaders(),
     cache: "no-store",
   });
@@ -526,7 +553,7 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 export async function parseRunAttachment(file: File): Promise<RunAttachment> {
   const buffer = await file.arrayBuffer();
   const content_base64 = arrayBufferToBase64(buffer);
-  const res = await fetch(`${API_BASE}/executions/attachments/parse`, {
+  const res = await apiFetch(`${API_BASE}/executions/attachments/parse`, {
     method: "POST",
     headers: getAuthHeaders(),
     body: JSON.stringify({
@@ -540,7 +567,7 @@ export async function parseRunAttachment(file: File): Promise<RunAttachment> {
 }
 
 export async function listKnowledgeCollections(): Promise<KnowledgeCollectionRecord[]> {
-  const res = await fetch(`${API_BASE}/rag/collections`, {
+  const res = await apiFetch(`${API_BASE}/rag/collections`, {
     headers: getAuthHeaders(),
     cache: "no-store",
   });
@@ -553,7 +580,7 @@ export async function createKnowledgeCollection(input: {
   description?: string | null;
   color?: string;
 }): Promise<KnowledgeCollectionRecord> {
-  const res = await fetch(`${API_BASE}/rag/collections`, {
+  const res = await apiFetch(`${API_BASE}/rag/collections`, {
     method: "POST",
     headers: getAuthHeaders(),
     body: JSON.stringify(input),
@@ -566,7 +593,7 @@ export async function updateKnowledgeCollection(
   id: string,
   input: { name?: string; description?: string | null; color?: string },
 ): Promise<KnowledgeCollectionRecord> {
-  const res = await fetch(`${API_BASE}/rag/collections/${id}`, {
+  const res = await apiFetch(`${API_BASE}/rag/collections/${id}`, {
     method: "PATCH",
     headers: getAuthHeaders(),
     body: JSON.stringify(input),
@@ -576,7 +603,7 @@ export async function updateKnowledgeCollection(
 }
 
 export async function deleteKnowledgeCollection(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/rag/collections/${id}`, {
+  const res = await apiFetch(`${API_BASE}/rag/collections/${id}`, {
     method: "DELETE",
     headers: getAuthHeaders(),
   });
@@ -594,7 +621,7 @@ export async function listKnowledgeDocuments(params?: {
     search.set("collection_id", params.collection_id);
   }
   const qs = search.toString();
-  const res = await fetch(`${API_BASE}/rag/documents${qs ? `?${qs}` : ""}`, {
+  const res = await apiFetch(`${API_BASE}/rag/documents${qs ? `?${qs}` : ""}`, {
     headers: getAuthHeaders(),
     cache: "no-store",
   });
@@ -622,14 +649,15 @@ export async function uploadKnowledgeDocument(input: {
     body.content_base64 = arrayBufferToBase64(buffer);
     body.filename = input.file.name;
     body.content_type =
-      input.file.type || (input.file.name.endsWith(".pdf") ? "application/pdf" : "text/plain");
+      input.file.type ||
+      (input.file.name.toLowerCase().endsWith(".pdf") ? "application/pdf" : "text/plain");
   } else {
     body.filename = input.filename;
     body.content_type = input.content_type ?? "text/plain";
     body.content_text = input.content_text;
   }
 
-  const res = await fetch(`${API_BASE}/rag/documents`, {
+  const res = await apiFetch(`${API_BASE}/rag/documents`, {
     method: "POST",
     headers: getAuthHeaders(),
     body: JSON.stringify(body),
@@ -642,7 +670,7 @@ export async function updateKnowledgeDocument(
   id: string,
   input: { collection_id: string | null },
 ): Promise<KnowledgeDocumentRecord> {
-  const res = await fetch(`${API_BASE}/rag/documents/${id}`, {
+  const res = await apiFetch(`${API_BASE}/rag/documents/${id}`, {
     method: "PATCH",
     headers: getAuthHeaders(),
     body: JSON.stringify(input),
@@ -652,7 +680,7 @@ export async function updateKnowledgeDocument(
 }
 
 export async function deleteKnowledgeDocument(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/rag/documents/${id}`, {
+  const res = await apiFetch(`${API_BASE}/rag/documents/${id}`, {
     method: "DELETE",
     headers: getAuthHeaders(),
   });
@@ -666,7 +694,7 @@ export async function searchKnowledgeBase(input: {
   api_key_id?: string | null;
   embedding_model?: string;
 }): Promise<RagSearchHitRecord[]> {
-  const res = await fetch(`${API_BASE}/rag/search`, {
+  const res = await apiFetch(`${API_BASE}/rag/search`, {
     method: "POST",
     headers: getAuthHeaders(),
     body: JSON.stringify(input),
@@ -676,7 +704,7 @@ export async function searchKnowledgeBase(input: {
 }
 
 export async function listApiKeys(): Promise<ApiKeyRecord[]> {
-  const res = await fetch(`${API_BASE}/api-keys`, {
+  const res = await apiFetch(`${API_BASE}/api-keys`, {
     headers: getAuthHeaders(),
     cache: "no-store",
   });
@@ -689,7 +717,7 @@ export async function createApiKey(payload: {
   provider: string;
   api_key: string;
 }): Promise<ApiKeyRecord> {
-  const res = await fetch(`${API_BASE}/api-keys`, {
+  const res = await apiFetch(`${API_BASE}/api-keys`, {
     method: "POST",
     headers: getAuthHeaders(),
     body: JSON.stringify(payload),
@@ -699,7 +727,7 @@ export async function createApiKey(payload: {
 }
 
 export async function deleteApiKey(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api-keys/${id}`, {
+  const res = await apiFetch(`${API_BASE}/api-keys/${id}`, {
     method: "DELETE",
     headers: getAuthHeaders(),
   });
@@ -707,7 +735,7 @@ export async function deleteApiKey(id: string): Promise<void> {
 }
 
 export async function listMcpServers(): Promise<McpServerRecord[]> {
-  const res = await fetch(`${API_BASE}/integrations/mcp-servers`, {
+  const res = await apiFetch(`${API_BASE}/integrations/mcp-servers`, {
     headers: getAuthHeaders(),
     cache: "no-store",
   });
@@ -722,7 +750,7 @@ export async function createMcpServer(payload: {
   auth_headers?: Record<string, string> | null;
   oauth_connection_id?: string | null;
 }): Promise<McpServerRecord> {
-  const res = await fetch(`${API_BASE}/integrations/mcp-servers`, {
+  const res = await apiFetch(`${API_BASE}/integrations/mcp-servers`, {
     method: "POST",
     headers: getAuthHeaders(),
     body: JSON.stringify(payload),
@@ -743,7 +771,7 @@ export async function updateMcpServer(
     is_active?: boolean;
   },
 ): Promise<McpServerRecord> {
-  const res = await fetch(`${API_BASE}/integrations/mcp-servers/${id}`, {
+  const res = await apiFetch(`${API_BASE}/integrations/mcp-servers/${id}`, {
     method: "PATCH",
     headers: getAuthHeaders(),
     body: JSON.stringify(payload),
@@ -753,7 +781,7 @@ export async function updateMcpServer(
 }
 
 export async function listOAuthPresets(): Promise<OAuthProviderPresetRecord[]> {
-  const res = await fetch(`${API_BASE}/integrations/oauth-presets`, {
+  const res = await apiFetch(`${API_BASE}/integrations/oauth-presets`, {
     headers: getAuthHeaders(),
     cache: "no-store",
   });
@@ -762,7 +790,7 @@ export async function listOAuthPresets(): Promise<OAuthProviderPresetRecord[]> {
 }
 
 export async function listOAuthConnections(): Promise<OAuthConnectionRecord[]> {
-  const res = await fetch(`${API_BASE}/integrations/oauth-connections`, {
+  const res = await apiFetch(`${API_BASE}/integrations/oauth-connections`, {
     headers: getAuthHeaders(),
     cache: "no-store",
   });
@@ -779,7 +807,7 @@ export async function createOAuthConnection(payload: {
   client_id?: string | null;
   client_secret?: string | null;
 }): Promise<OAuthConnectionRecord> {
-  const res = await fetch(`${API_BASE}/integrations/oauth-connections`, {
+  const res = await apiFetch(`${API_BASE}/integrations/oauth-connections`, {
     method: "POST",
     headers: getAuthHeaders(),
     body: JSON.stringify(payload),
@@ -800,7 +828,7 @@ export async function updateOAuthConnection(
     clear_client_secret?: boolean;
   },
 ): Promise<OAuthConnectionRecord> {
-  const res = await fetch(`${API_BASE}/integrations/oauth-connections/${id}`, {
+  const res = await apiFetch(`${API_BASE}/integrations/oauth-connections/${id}`, {
     method: "PATCH",
     headers: getAuthHeaders(),
     body: JSON.stringify(payload),
@@ -810,7 +838,7 @@ export async function updateOAuthConnection(
 }
 
 export async function deleteOAuthConnection(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/integrations/oauth-connections/${id}`, {
+  const res = await apiFetch(`${API_BASE}/integrations/oauth-connections/${id}`, {
     method: "DELETE",
     headers: getAuthHeaders(),
   });
@@ -821,7 +849,7 @@ export async function authorizeOAuthConnection(
   id: string,
   returnTo?: string,
 ): Promise<OAuthAuthorizeResponse> {
-  const res = await fetch(`${API_BASE}/integrations/oauth-connections/${id}/authorize`, {
+  const res = await apiFetch(`${API_BASE}/integrations/oauth-connections/${id}/authorize`, {
     method: "POST",
     headers: getAuthHeaders(),
     body: JSON.stringify(returnTo ? { return_to: returnTo } : {}),
@@ -833,7 +861,7 @@ export async function authorizeOAuthConnection(
 export async function connectGoogleCalendar(
   returnTo: string,
 ): Promise<OAuthAuthorizeResponse & { connection_id: string }> {
-  const res = await fetch(`${API_BASE}/integrations/google-calendar/connect`, {
+  const res = await apiFetch(`${API_BASE}/integrations/google-calendar/connect`, {
     method: "POST",
     headers: getAuthHeaders(),
     body: JSON.stringify({ return_to: returnTo }),
@@ -843,7 +871,7 @@ export async function connectGoogleCalendar(
 }
 
 export async function refreshOAuthConnection(id: string): Promise<OAuthConnectionRecord> {
-  const res = await fetch(`${API_BASE}/integrations/oauth-connections/${id}/refresh`, {
+  const res = await apiFetch(`${API_BASE}/integrations/oauth-connections/${id}/refresh`, {
     method: "POST",
     headers: getAuthHeaders(),
   });
@@ -852,7 +880,7 @@ export async function refreshOAuthConnection(id: string): Promise<OAuthConnectio
 }
 
 export async function deleteMcpServer(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/integrations/mcp-servers/${id}`, {
+  const res = await apiFetch(`${API_BASE}/integrations/mcp-servers/${id}`, {
     method: "DELETE",
     headers: getAuthHeaders(),
   });
@@ -864,7 +892,7 @@ export async function listMcpServerTools(serverId: string): Promise<{
   tool_count: number;
   tools: DiscoveredToolRecord[];
 }> {
-  const res = await fetch(`${API_BASE}/integrations/mcp-servers/${serverId}/tools`, {
+  const res = await apiFetch(`${API_BASE}/integrations/mcp-servers/${serverId}/tools`, {
     headers: getAuthHeaders(),
     cache: "no-store",
   });
@@ -880,7 +908,7 @@ export async function previewOpenApiTools(payload: {
   tool_count: number;
   tools: DiscoveredToolRecord[];
 }> {
-  const res = await fetch(`${API_BASE}/integrations/openapi/preview-tools`, {
+  const res = await apiFetch(`${API_BASE}/integrations/openapi/preview-tools`, {
     method: "POST",
     headers: getAuthHeaders(),
     body: JSON.stringify(payload),
@@ -893,38 +921,62 @@ export async function streamDevWorkflowRun(
   definition: WorkflowDefinition,
   input: Record<string, unknown>,
   onEvent: (event: string, data: Record<string, unknown>) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/workflows/stream-dev`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ definition, input }),
+    signal,
   });
   if (!res.ok || !res.body) {
     throw new Error(await parseError(res, `Stream failed (${res.status})`));
   }
 
+  const processBlock = (block: string) => {
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of block.split("\n")) {
+      if (line.startsWith("event:")) eventName = line.slice(6).trim();
+      if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+    }
+    if (dataLines.length > 0) {
+      try {
+        onEvent(eventName, JSON.parse(dataLines.join("\n")) as Record<string, unknown>);
+      } catch {
+        // Ignore malformed SSE JSON chunks cleanly.
+      }
+    }
+  };
+
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-
-    const blocks = buffer.split("\n\n");
-    buffer = blocks.pop() || "";
-
-    for (const block of blocks) {
-      let eventName = "message";
-      let dataLine = "";
-      for (const line of block.split("\n")) {
-        if (line.startsWith("event:")) eventName = line.slice(6).trim();
-        if (line.startsWith("data:")) dataLine += line.slice(5).trim();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        buffer += decoder.decode();
+        break;
       }
-      if (dataLine) {
-        onEvent(eventName, JSON.parse(dataLine) as Record<string, unknown>);
+      buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
+
+      const blocks = buffer.split("\n\n");
+      buffer = blocks.pop() || "";
+
+      for (const block of blocks) {
+        processBlock(block);
       }
     }
+
+    const trailing = buffer.replace(/\r\n/g, "\n").trim();
+    if (trailing) {
+      for (const block of trailing.split("\n\n")) {
+        processBlock(block);
+      }
+    }
+  } finally {
+    reader.releaseLock();
   }
 }

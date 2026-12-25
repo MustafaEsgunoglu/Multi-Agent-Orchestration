@@ -45,6 +45,8 @@ interface KnowledgeStoreState {
   reset: () => void;
 }
 
+let documentsRequestSeq = 0;
+
 export const useKnowledgeStore = create<KnowledgeStoreState>((set, get) => ({
   collections: [],
   documents: [],
@@ -64,11 +66,14 @@ export const useKnowledgeStore = create<KnowledgeStoreState>((set, get) => ({
   },
 
   fetchDocuments: async (params) => {
+    const requestId = ++documentsRequestSeq;
     set({ loadingDocuments: true, error: null });
     try {
       const documents = await listKnowledgeDocuments(params);
+      if (requestId !== documentsRequestSeq) return;
       set({ documents, loadingDocuments: false });
     } catch (err) {
+      if (requestId !== documentsRequestSeq) return;
       const message = err instanceof Error ? err.message : "Failed to load knowledge documents";
       set({ error: message, loadingDocuments: false });
     }
@@ -172,12 +177,14 @@ export const useKnowledgeStore = create<KnowledgeStoreState>((set, get) => ({
     }
   },
 
-  reset: () =>
+  reset: () => {
+    documentsRequestSeq += 1;
     set({
       collections: [],
       documents: [],
       loadingCollections: false,
       loadingDocuments: false,
       error: null,
-    }),
+    });
+  },
 }));

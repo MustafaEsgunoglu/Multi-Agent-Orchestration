@@ -17,6 +17,7 @@ from app.core.tenant import TenantContext
 from app.db.base import get_engine, get_session_factory
 from app.db.models import Tenant, Workspace
 from app.db.rls import set_tenant_context
+from app.engine.checkpointer import close_checkpointer, init_checkpointer
 from app.rag.catalog import ensure_catalog_synced
 
 logger = logging.getLogger(__name__)
@@ -47,9 +48,12 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
                     await ensure_catalog_synced(db, ctx)
     except Exception as exc:  # noqa: BLE001 - startup backfill is strictly best-effort
         logger.warning("Startup catalog backfill skipped: %s", exc)
+    settings = get_settings()
+    await init_checkpointer(settings.database_url, settings.app_env)
     try:
         yield
     finally:
+        await close_checkpointer()
         await get_engine().dispose()
 
 

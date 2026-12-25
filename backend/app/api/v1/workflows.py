@@ -160,7 +160,7 @@ async def update_workflow(
     if payload.name is not None:
         workflow.name = payload.name
         catalog_dirty = True
-    if payload.description is not None:
+    if "description" in payload.model_fields_set:
         workflow.description = payload.description
         catalog_dirty = True
     if payload.is_active is not None:

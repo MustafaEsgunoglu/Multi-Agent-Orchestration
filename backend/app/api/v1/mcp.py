@@ -22,6 +22,7 @@ from app.engine.mcp_client import (
     MCPClient,
     fetch_openapi_spec,
     parse_openapi_spec,
+    validate_http_url,
     validate_stdio_command,
 )
 from app.engine.tool_runtime import (
@@ -114,6 +115,14 @@ async def register_mcp_server(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=str(exc),
             ) from None
+    elif payload.transport == "sse":
+        try:
+            validate_http_url(payload.endpoint_or_command)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from None
 
     await _validate_oauth_connection_scope(
         db,
@@ -189,6 +198,16 @@ async def update_mcp_server(
     ):
         try:
             validate_stdio_command(effective_command)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from None
+    elif effective_transport == "sse" and (
+        payload.transport is not None or payload.endpoint_or_command is not None
+    ):
+        try:
+            validate_http_url(effective_command)
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -280,6 +299,9 @@ async def list_mcp_server_tools(
             detail=f"Failed to resolve MCP authentication credentials: {exc}",
         ) from None
 
+    if server.oauth_connection_id is not None:
+        await db.commit()
+
     secret_values = _extract_header_secrets(headers)
     client = MCPClient(
         transport=server.transport,  # type: ignore[arg-type]
@@ -319,7 +341,7 @@ async def preview_openapi_tools(
     _ = ctx
     if payload.spec is None and not payload.spec_url:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Provide either 'spec' or 'spec_url'.",
         )
 
@@ -340,7 +362,7 @@ async def preview_openapi_tools(
     else:
         if payload.spec is None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Provide either 'spec' or 'spec_url'.",
             )
         spec = payload.spec

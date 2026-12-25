@@ -133,6 +133,7 @@ async def test_list_mcp_server_tools_returns_tools_without_leaking_headers() -> 
         transport="sse",
         endpoint_or_command="https://mcp.example.com/sse",
         encrypted_auth_headers=encrypted_headers,
+        oauth_connection_id=None,
         is_active=True,
     )
     fake_tools = [

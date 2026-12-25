@@ -143,7 +143,7 @@ async def create_pool_node(
         validated_config = validate_pool_node_config(payload.node_type, payload.config)
     except (ValidationError, ValueError) as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
 
@@ -190,7 +190,7 @@ async def update_pool_node(
             version_changed = True
         node.name = payload.name
 
-    if payload.description is not None:
+    if "description" in payload.model_fields_set:
         if payload.description != node.description:
             version_changed = True
         node.description = payload.description
@@ -206,7 +206,7 @@ async def update_pool_node(
             )
         except (ValidationError, ValueError) as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=str(exc),
             ) from exc
         node.config = validated_config

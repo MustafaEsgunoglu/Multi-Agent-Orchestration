@@ -341,26 +341,32 @@ async def ingest_document(
             raw_bytes = base64.b64decode(payload.content_base64.encode("ascii"), validate=True)
         except (binascii.Error, ValueError, UnicodeEncodeError) as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Invalid base64 payload.",
             ) from exc
     elif payload.content_text is not None:
         raw_bytes = payload.content_text.encode("utf-8")
     else:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Either content_base64 or content_text is required.",
         )
 
     if len(raw_bytes) > MAX_DOCUMENT_BYTES:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail=f"Document exceeds maximum allowed size of {MAX_DOCUMENT_BYTES} bytes.",
         )
 
-    parsed = parse_document_bytes(
-        raw_bytes, filename=payload.filename, content_type=payload.content_type
-    )
+    try:
+        parsed = parse_document_bytes(
+            raw_bytes, filename=payload.filename, content_type=payload.content_type
+        )
+    except Exception as exc:  # noqa: BLE001 — reject corrupt/invalid documents cleanly
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Failed to parse document: {type(exc).__name__}",
+        ) from None
     chunks = chunk_text(parsed.text)
 
     resolved_model, api_key_plain, emb_dimensions = await _resolve_request_embedding(
@@ -384,7 +390,7 @@ async def ingest_document(
             logger.warning(
                 "Document embedding failed with model %s; falling back to FTS indexing: %s",
                 resolved_model,
-                exc,
+                type(exc).__name__,
             )
             embeddings = [None] * len(chunks)
 
@@ -471,10 +477,10 @@ async def update_document(
             detail="Document not found.",
         )
 
-    if payload.collection_id is not None:
-        await _get_collection_or_404(db, ctx, payload.collection_id)
-
-    doc.collection_id = payload.collection_id
+    if "collection_id" in payload.model_fields_set:
+        if payload.collection_id is not None:
+            await _get_collection_or_404(db, ctx, payload.collection_id)
+        doc.collection_id = payload.collection_id
     await db.flush()
     return KnowledgeDocumentResponse.model_validate(doc)
 

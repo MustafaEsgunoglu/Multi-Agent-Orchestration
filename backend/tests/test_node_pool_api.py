@@ -110,6 +110,9 @@ class InMemoryTenantSession:
         for item in (*self.node_pool, *self.workflows, *self.catalog_entries):
             item.updated_at = now
 
+    async def commit(self) -> None:
+        await self.flush()
+
     async def scalar(self, stmt: Any) -> Any | None:
         res = await self.execute(stmt)
         return res.scalar()

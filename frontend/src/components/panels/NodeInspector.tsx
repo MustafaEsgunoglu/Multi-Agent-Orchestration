@@ -618,7 +618,15 @@ export function NodeInspector() {
                   <select
                     disabled={isLinked}
                     value={String(selected.data.tool_kind || "mcp")}
-                    onChange={(e) => updateNodeData(selected.id, { tool_kind: e.target.value })}
+                    onChange={(e) => {
+                      const nextKind = e.target.value;
+                      setOpenApiPreviewTools([]);
+                      setOpenApiPreviewError(null);
+                      updateNodeData(selected.id, {
+                        tool_kind: nextKind,
+                        ...(nextKind === "image" ? { operation_name: "generate" } : {}),
+                      });
+                    }}
                     className={`w-full rounded-md border px-2.5 py-1.5 focus:outline-none ${lockedInputClass}`}
                   >
                     {TOOL_KINDS.map((kind) => (
@@ -629,21 +637,23 @@ export function NodeInspector() {
                   </select>
                 </div>
 
-                <div>
-                  <label className="mb-1 block font-medium text-slate-300">Operation Name</label>
-                  <input
-                    type="text"
-                    disabled={isLinked}
-                    value={String(selected.data.operation_name || "")}
-                    placeholder="e.g. cosine_search"
-                    onChange={(e) =>
-                      updateNodeData(selected.id, {
-                        operation_name: e.target.value.trim() ? e.target.value : null,
-                      })
-                    }
-                    className={`w-full rounded-md border px-3 py-1.5 font-mono focus:outline-none ${lockedInputClass}`}
-                  />
-                </div>
+                {selected.data.tool_kind !== "image" && (
+                  <div>
+                    <label className="mb-1 block font-medium text-slate-300">Operation Name</label>
+                    <input
+                      type="text"
+                      disabled={isLinked}
+                      value={String(selected.data.operation_name || "")}
+                      placeholder="e.g. cosine_search"
+                      onChange={(e) =>
+                        updateNodeData(selected.id, {
+                          operation_name: e.target.value.trim() ? e.target.value : null,
+                        })
+                      }
+                      className={`w-full rounded-md border px-3 py-1.5 font-mono focus:outline-none ${lockedInputClass}`}
+                    />
+                  </div>
+                )}
 
                 {String(selected.data.tool_kind || "mcp") === "mcp" && (
                   <InspectorMcpSection
@@ -711,11 +721,13 @@ export function NodeInspector() {
                                 : ""
                             }
                             placeholder="https://api.example.com/openapi.json"
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              setOpenApiPreviewTools([]);
+                              setOpenApiPreviewError(null);
                               updateNodeData(selected.id, {
                                 openapi_spec_url: e.target.value.trim() ? e.target.value : null,
-                              })
-                            }
+                              });
+                            }}
                             className={`w-full rounded-md border px-3 py-1.5 font-mono focus:outline-none ${lockedInputClass}`}
                           />
                         </div>

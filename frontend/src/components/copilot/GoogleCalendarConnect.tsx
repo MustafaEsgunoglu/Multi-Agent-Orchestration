@@ -35,6 +35,7 @@ export function GoogleCalendarConnect() {
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
+  const popupRef = useRef<Window | null>(null);
 
   const calendarTools = nodes.flatMap((n) => httpToolsOf(n.data).filter(isCalendarTool));
   const hasCalendar = calendarTools.length > 0;
@@ -74,17 +75,21 @@ export function GoogleCalendarConnect() {
   // While the Google window is open, re-check when it reports back or this tab regains focus.
   useEffect(() => {
     if (!pendingId) return;
+    let cancelled = false;
     const check = async () => {
       await fetchConnections();
+      if (cancelled) return;
       const conn = useIntegrationsStore
         .getState()
         .oauthConnections.find((c) => c.id === pendingId);
       if (!conn) return;
       if (isConnectedCalendar(conn)) {
         attach(conn.id);
+        popupRef.current = null;
         setPendingId(null);
       } else if (conn.status === "error") {
         setError("Google Calendar was not connected. Please try again.");
+        popupRef.current = null;
         setPendingId(null);
       }
     };
@@ -92,9 +97,19 @@ export function GoogleCalendarConnect() {
     const channel = new BroadcastChannel(OAUTH_COMPLETE_CHANNEL);
     channel.onmessage = onEvent;
     window.addEventListener("focus", onEvent);
+    const timer = window.setInterval(() => {
+      if (popupRef.current && popupRef.current.closed) {
+        popupRef.current = null;
+        void check().finally(() => {
+          if (!cancelled) setPendingId(null);
+        });
+      }
+    }, 500);
     return () => {
+      cancelled = true;
       channel.close();
       window.removeEventListener("focus", onEvent);
+      window.clearInterval(timer);
     };
   }, [pendingId, fetchConnections, attach]);
 
@@ -110,6 +125,7 @@ export function GoogleCalendarConnect() {
       setError("Your browser blocked the Google window. Allow pop-ups for this site and try again.");
       return;
     }
+    popupRef.current = popup;
     setStarting(true);
     try {
       const res = await connectGoogleCalendar(`${window.location.origin}/oauth/complete`);
@@ -117,6 +133,7 @@ export function GoogleCalendarConnect() {
       popup.location.href = res.authorize_url;
     } catch (err) {
       popup.close();
+      popupRef.current = null;
       setError(err instanceof Error ? err.message : "Failed to connect Google Calendar");
     } finally {
       setStarting(false);

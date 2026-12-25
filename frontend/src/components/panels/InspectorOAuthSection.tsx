@@ -1,9 +1,10 @@
 "use client";
 
 import { ExternalLink, Plus, RefreshCw, ShieldCheck, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { OAuthProvider, OAuthProviderPresetRecord } from "@/lib/api";
+import { OAUTH_COMPLETE_CHANNEL } from "@/lib/googleCalendar";
 import { useIntegrationsStore } from "@/stores/integrationsStore";
 
 const FALLBACK_PRESETS: OAuthProviderPresetRecord[] = [
@@ -91,6 +92,7 @@ export function InspectorOAuthSection(props: {
 
   const oauthPresets = useIntegrationsStore((s) => s.oauthPresets);
   const oauthConnections = useIntegrationsStore((s) => s.oauthConnections);
+  const fetchOAuthConnections = useIntegrationsStore((s) => s.fetchOAuthConnections);
   const addOAuthConnection = useIntegrationsStore((s) => s.addOAuthConnection);
   const startOAuthAuthorize = useIntegrationsStore((s) => s.startOAuthAuthorize);
   const refreshOAuthConnectionToken = useIntegrationsStore(
@@ -121,6 +123,47 @@ export function InspectorOAuthSection(props: {
   const [authorizing, setAuthorizing] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [pendingConnectionId, setPendingConnectionId] = useState<string | null>(null);
+  const popupRef = useRef<Window | null>(null);
+
+  useEffect(() => {
+    if (!pendingConnectionId) return;
+    let cancelled = false;
+    const check = async () => {
+      await fetchOAuthConnections();
+      if (cancelled) return;
+      const conn = useIntegrationsStore
+        .getState()
+        .oauthConnections.find((c) => c.id === pendingConnectionId);
+      if (!conn) return;
+      if (conn.status === "connected") {
+        popupRef.current = null;
+        setPendingConnectionId(null);
+      } else if (conn.status === "error") {
+        setActionError(conn.last_error || "OAuth2 authorization failed.");
+        popupRef.current = null;
+        setPendingConnectionId(null);
+      }
+    };
+    const onEvent = () => void check();
+    const channel = new BroadcastChannel(OAUTH_COMPLETE_CHANNEL);
+    channel.onmessage = onEvent;
+    window.addEventListener("focus", onEvent);
+    const timer = window.setInterval(() => {
+      if (popupRef.current && popupRef.current.closed) {
+        popupRef.current = null;
+        void check().finally(() => {
+          if (!cancelled) setPendingConnectionId(null);
+        });
+      }
+    }, 500);
+    return () => {
+      cancelled = true;
+      channel.close();
+      window.removeEventListener("focus", onEvent);
+      window.clearInterval(timer);
+    };
+  }, [pendingConnectionId, fetchOAuthConnections]);
 
   function getPreset(p: OAuthProvider): OAuthProviderPresetRecord | undefined {
     return presets.find((item) => item.provider === p);
@@ -215,15 +258,31 @@ export function InspectorOAuthSection(props: {
 
   async function handleAuthorize() {
     if (!selectedConnection || isDisabled) return;
+    // Open synchronously inside the click handler so browsers don't block the popup.
+    const popup = window.open("about:blank", "oauth_authorize", "width=560,height=720");
+    popupRef.current = popup;
     setAuthorizing(true);
     setActionError(null);
     try {
-      const returnTo = typeof window !== "undefined" ? window.location.href : undefined;
+      const returnTo = `${window.location.origin}/oauth/complete`;
       const result = await startOAuthAuthorize(selectedConnection.id, returnTo);
-      if (typeof window !== "undefined") {
-        window.open(result.authorize_url, "_blank", "noopener,noreferrer");
+      setPendingConnectionId(selectedConnection.id);
+      if (popup && !popup.closed) {
+        popup.location.href = result.authorize_url;
+      } else {
+        const fallback = window.open(
+          result.authorize_url,
+          "oauth_authorize",
+          "width=560,height=720",
+        );
+        popupRef.current = fallback;
       }
     } catch (err) {
+      if (popup && !popup.closed) {
+        popup.close();
+      }
+      popupRef.current = null;
+      setPendingConnectionId(null);
       setActionError(
         err instanceof Error ? err.message : "Failed to start OAuth2 authorization",
       );

@@ -186,7 +186,12 @@ export function PoolNodeModal({ mode, poolNode, onClose }: PoolNodeModalProps) {
         model.trim() || (PROVIDER_MODELS[provider]?.[0]?.id ?? "deepseek-chat");
     }
     if (hasSystemPrompt) {
-      nextConfig.system_prompt = systemPrompt;
+      const trimmedSystemPrompt = systemPrompt.trim();
+      if (!trimmedSystemPrompt) {
+        setError("System prompt is required for agent and supervisor nodes.");
+        return;
+      }
+      nextConfig.system_prompt = trimmedSystemPrompt;
     }
     if (poolNode.node_type === "agent") {
       nextConfig.rag_enabled = ragEnabled;
@@ -439,6 +444,7 @@ export function PoolNodeModal({ mode, poolNode, onClose }: PoolNodeModalProps) {
                           {PROVIDER_LABELS[key] ?? key}
                         </option>
                       ))}
+                      <option value="custom">{PROVIDER_LABELS.custom}</option>
                     </select>
                   </div>
 

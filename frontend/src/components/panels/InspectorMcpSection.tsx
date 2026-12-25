@@ -139,6 +139,7 @@ export function InspectorMcpSection(props: InspectorMcpSectionProps) {
         }
       } else {
         props.onChangeServer(created.id);
+        props.onChangeOperation(null);
       }
     } catch (err) {
       setAddError(err instanceof Error ? err.message : "Failed to connect MCP server");
@@ -234,24 +235,39 @@ export function InspectorMcpSection(props: InspectorMcpSectionProps) {
           <Plug className="h-3.5 w-3.5 text-emerald-400" />
           <span>MCP Servers &amp; Tools</span>
         </span>
-        <button
-          type="button"
-          disabled={isDisabled}
-          onClick={handleToggleAddForm}
-          className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-950/40 px-2 py-0.5 text-[10px] font-medium text-emerald-300 transition hover:bg-emerald-900/50 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {showAddForm ? (
-            <>
-              <X className="h-2.5 w-2.5" />
-              Cancel
-            </>
-          ) : (
-            <>
-              <Plus className="h-2.5 w-2.5" />
-              Quick Connect MCP
-            </>
+        <div className="flex items-center gap-1">
+          {props.mode === "single" && props.selectedServerId && (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => {
+                props.onChangeServer(null);
+                props.onChangeOperation(null);
+              }}
+              className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-medium text-slate-300 transition hover:border-rose-500/40 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Clear
+            </button>
           )}
-        </button>
+          <button
+            type="button"
+            disabled={isDisabled}
+            onClick={handleToggleAddForm}
+            className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-950/40 px-2 py-0.5 text-[10px] font-medium text-emerald-300 transition hover:bg-emerald-900/50 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {showAddForm ? (
+              <>
+                <X className="h-2.5 w-2.5" />
+                Cancel
+              </>
+            ) : (
+              <>
+                <Plus className="h-2.5 w-2.5" />
+                Quick Connect MCP
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
       {!hasToken && (
@@ -423,7 +439,12 @@ export function InspectorMcpSection(props: InspectorMcpSectionProps) {
                         name="inspector-mcp-server"
                         disabled={disabled}
                         checked={isSelected}
-                        onChange={() => props.onChangeServer(server.id)}
+                        onChange={() => {
+                          if (props.selectedServerId !== server.id) {
+                            props.onChangeOperation(null);
+                          }
+                          props.onChangeServer(server.id);
+                        }}
                         className="h-3.5 w-3.5 shrink-0 accent-emerald-500 disabled:cursor-not-allowed"
                       />
                     )}

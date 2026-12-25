@@ -44,6 +44,19 @@ function generateUniqueHttpToolName(existing: AgentHttpToolSpec[]): string {
   return `http_tool_${idx}`;
 }
 
+function alignRowIds(currentIds: string[], targetLength: number, prefix: string): string[] {
+  if (currentIds.length === targetLength) return currentIds;
+  const next = currentIds.slice(0, targetLength);
+  let idx = 0;
+  while (next.length < targetLength) {
+    const candidate = `${prefix}-ext-${idx++}`;
+    if (!next.includes(candidate)) {
+      next.push(candidate);
+    }
+  }
+  return next;
+}
+
 export function InspectorApiToolsSection(props: {
   openapiTools: AgentOpenApiToolBinding[];
   httpTools: AgentHttpToolSpec[];
@@ -63,24 +76,27 @@ export function InspectorApiToolsSection(props: {
 
   // Stable local row IDs so per-row drafts/previews stay aligned across add/remove.
   const nextRowIdRef = useRef<number>(1);
-  const openApiRowIdsRef = useRef<string[]>([]);
-  const httpRowIdsRef = useRef<string[]>([]);
+  const [openApiRowIdsState, setOpenApiRowIdsState] = useState<string[]>(() =>
+    openapiTools.map((_, idx) => `openapi-init-${idx}`),
+  );
+  const [httpRowIdsState, setHttpRowIdsState] = useState<string[]>(() =>
+    httpTools.map((_, idx) => `http-init-${idx}`),
+  );
 
-  if (openApiRowIdsRef.current.length !== openapiTools.length) {
-    const nextIds = openApiRowIdsRef.current.slice(0, openapiTools.length);
-    while (nextIds.length < openapiTools.length) {
-      nextIds.push(`openapi-${nextRowIdRef.current++}`);
-    }
-    openApiRowIdsRef.current = nextIds;
-  }
+  const openApiRowIds = alignRowIds(openApiRowIdsState, openapiTools.length, "openapi");
+  const httpRowIds = alignRowIds(httpRowIdsState, httpTools.length, "http");
 
-  if (httpRowIdsRef.current.length !== httpTools.length) {
-    const nextIds = httpRowIdsRef.current.slice(0, httpTools.length);
-    while (nextIds.length < httpTools.length) {
-      nextIds.push(`http-${nextRowIdRef.current++}`);
+  useEffect(() => {
+    if (openApiRowIdsState.length !== openapiTools.length) {
+      setOpenApiRowIdsState((prev) => alignRowIds(prev, openapiTools.length, "openapi"));
     }
-    httpRowIdsRef.current = nextIds;
-  }
+  }, [openApiRowIdsState.length, openapiTools.length]);
+
+  useEffect(() => {
+    if (httpRowIdsState.length !== httpTools.length) {
+      setHttpRowIdsState((prev) => alignRowIds(prev, httpTools.length, "http"));
+    }
+  }, [httpRowIdsState.length, httpTools.length]);
 
   // OpenAPI preview cache keyed by local row ID.
   const [previewToolsById, setPreviewToolsById] = useState<
@@ -96,7 +112,7 @@ export function InspectorApiToolsSection(props: {
   const [nameDraftById, setNameDraftById] = useState<Record<string, string>>(() => {
     const initial: Record<string, string> = {};
     httpTools.forEach((tool, idx) => {
-      const rowId = httpRowIdsRef.current[idx];
+      const rowId = httpRowIds[idx];
       if (!rowId) return;
       initial[rowId] = tool.name;
       lastHttpSigsRef.current[rowId] = {
@@ -111,7 +127,7 @@ export function InspectorApiToolsSection(props: {
   const [schemaDraftById, setSchemaDraftById] = useState<Record<string, string>>(() => {
     const initial: Record<string, string> = {};
     httpTools.forEach((tool, idx) => {
-      const rowId = httpRowIdsRef.current[idx];
+      const rowId = httpRowIds[idx];
       if (!rowId) return;
       initial[rowId] = formatSchema(tool.parameters_schema);
     });
@@ -126,7 +142,7 @@ export function InspectorApiToolsSection(props: {
     }
     lastEmittedHttpRef.current = httpTools;
 
-    const activeIds = new Set(httpRowIdsRef.current);
+    const activeIds = new Set(httpRowIds);
     const nextNameDrafts: Record<string, string> = {};
     const nextNameErrors: Record<string, string | null> = {};
     const nextSchemaDrafts: Record<string, string> = {};
@@ -135,7 +151,7 @@ export function InspectorApiToolsSection(props: {
     let schemasChanged = false;
 
     httpTools.forEach((tool, idx) => {
-      const rowId = httpRowIdsRef.current[idx];
+      const rowId = httpRowIds[idx];
       if (!rowId) return;
       const prevSig = lastHttpSigsRef.current[rowId];
       const schemaSig = safeStringify(tool.parameters_schema);
@@ -162,7 +178,7 @@ export function InspectorApiToolsSection(props: {
     if (namesChanged) {
       setNameDraftById((prev) => {
         const merged: Record<string, string> = {};
-        httpRowIdsRef.current.forEach((rowId, idx) => {
+        httpRowIds.forEach((rowId, idx) => {
           const tool = httpTools[idx];
           merged[rowId] =
             nextNameDrafts[rowId] ?? prev[rowId] ?? (tool ? tool.name : "");
@@ -171,7 +187,7 @@ export function InspectorApiToolsSection(props: {
       });
       setNameErrorById((prev) => {
         const merged: Record<string, string | null> = {};
-        httpRowIdsRef.current.forEach((rowId) => {
+        httpRowIds.forEach((rowId) => {
           const nextErr = nextNameErrors[rowId];
           merged[rowId] = nextErr !== undefined ? nextErr : (prev[rowId] ?? null);
         });
@@ -182,7 +198,7 @@ export function InspectorApiToolsSection(props: {
     if (schemasChanged) {
       setSchemaDraftById((prev) => {
         const merged: Record<string, string> = {};
-        httpRowIdsRef.current.forEach((rowId, idx) => {
+        httpRowIds.forEach((rowId, idx) => {
           const tool = httpTools[idx];
           merged[rowId] =
             nextSchemaDrafts[rowId] ??
@@ -193,14 +209,14 @@ export function InspectorApiToolsSection(props: {
       });
       setSchemaErrorById((prev) => {
         const merged: Record<string, string | null> = {};
-        httpRowIdsRef.current.forEach((rowId) => {
+        httpRowIds.forEach((rowId) => {
           const nextErr = nextSchemaErrors[rowId];
           merged[rowId] = nextErr !== undefined ? nextErr : (prev[rowId] ?? null);
         });
         return merged;
       });
     }
-  }, [httpTools]);
+  }, [httpTools, httpRowIds]);
 
   function emitHttpTools(next: AgentHttpToolSpec[]) {
     lastEmittedHttpRef.current = next;
@@ -211,7 +227,7 @@ export function InspectorApiToolsSection(props: {
   function handleAddOpenApi() {
     if (disabled) return;
     const newId = `openapi-${nextRowIdRef.current++}`;
-    openApiRowIdsRef.current = [...openApiRowIdsRef.current, newId];
+    setOpenApiRowIdsState([...openApiRowIds, newId]);
     onChangeOpenApiTools([
       ...openapiTools,
       {
@@ -227,8 +243,8 @@ export function InspectorApiToolsSection(props: {
 
   function handleRemoveOpenApi(index: number) {
     if (disabled) return;
-    const removedId = openApiRowIdsRef.current[index];
-    openApiRowIdsRef.current = openApiRowIdsRef.current.filter((_, i) => i !== index);
+    const removedId = openApiRowIds[index];
+    setOpenApiRowIdsState(openApiRowIds.filter((_, i) => i !== index));
     if (removedId) {
       setPreviewToolsById((prev) => {
         const copy = { ...prev };
@@ -251,6 +267,23 @@ export function InspectorApiToolsSection(props: {
 
   function updateOpenApi(index: number, patch: Partial<AgentOpenApiToolBinding>) {
     if (disabled) return;
+    if (patch.spec_url !== undefined) {
+      const rowId = openApiRowIds[index];
+      if (rowId) {
+        setPreviewToolsById((prev) => {
+          if (!(rowId in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[rowId];
+          return copy;
+        });
+        setPreviewErrorById((prev) => {
+          if (!(rowId in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[rowId];
+          return copy;
+        });
+      }
+    }
     onChangeOpenApiTools(
       openapiTools.map((binding, i) => (i === index ? { ...binding, ...patch } : binding)),
     );
@@ -294,7 +327,7 @@ export function InspectorApiToolsSection(props: {
     const newId = `http-${nextRowIdRef.current++}`;
     const defaultName = generateUniqueHttpToolName(httpTools);
     const defaultSchema: Record<string, unknown> = { type: "object", properties: {} };
-    httpRowIdsRef.current = [...httpRowIdsRef.current, newId];
+    setHttpRowIdsState([...httpRowIds, newId]);
     lastHttpSigsRef.current[newId] = {
       name: defaultName,
       schema: safeStringify(defaultSchema),
@@ -322,8 +355,8 @@ export function InspectorApiToolsSection(props: {
 
   function handleRemoveHttpTool(index: number) {
     if (disabled) return;
-    const removedId = httpRowIdsRef.current[index];
-    httpRowIdsRef.current = httpRowIdsRef.current.filter((_, i) => i !== index);
+    const removedId = httpRowIds[index];
+    setHttpRowIdsState(httpRowIds.filter((_, i) => i !== index));
     if (removedId) {
       delete lastHttpSigsRef.current[removedId];
       setNameDraftById((prev) => {
@@ -436,7 +469,7 @@ export function InspectorApiToolsSection(props: {
         ) : (
           <div className="space-y-2.5">
             {openapiTools.map((binding, index) => {
-              const rowId = openApiRowIdsRef.current[index] ?? `openapi-fallback-${index}`;
+              const rowId = openApiRowIds[index] ?? `openapi-fallback-${index}`;
               const previewed = previewToolsById[rowId] ?? [];
               const isLoading = Boolean(previewLoadingById[rowId]);
               const previewError = previewErrorById[rowId] ?? null;
@@ -635,7 +668,7 @@ export function InspectorApiToolsSection(props: {
         ) : (
           <div className="space-y-2.5">
             {httpTools.map((tool, index) => {
-              const rowId = httpRowIdsRef.current[index] ?? `http-fallback-${index}`;
+              const rowId = httpRowIds[index] ?? `http-fallback-${index}`;
               const nameDraft = nameDraftById[rowId] ?? tool.name;
               const nameError = nameErrorById[rowId] ?? null;
               const schemaDraft = schemaDraftById[rowId] ?? formatSchema(tool.parameters_schema);

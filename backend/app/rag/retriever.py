@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 
 RRF_K = 60
 MAX_QUERY_TOKENS = 8
+EMBEDDING_BATCH_SIZE = 64
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,15 +52,22 @@ class LiteLLMEmbeddingClient:
         api_key: str | None = None,
         dimensions: int | None = None,
     ) -> list[list[float]]:
+        if not texts:
+            return []
+
         import litellm
 
-        kwargs: dict[str, Any] = {"model": model, "input": texts}
-        if api_key:
-            kwargs["api_key"] = api_key
-        if dimensions is not None:
-            kwargs["dimensions"] = dimensions
-        response = await litellm.aembedding(**kwargs)
-        return [list(item["embedding"]) for item in response.data]
+        results: list[list[float]] = []
+        for i in range(0, len(texts), EMBEDDING_BATCH_SIZE):
+            batch = texts[i : i + EMBEDDING_BATCH_SIZE]
+            kwargs: dict[str, Any] = {"model": model, "input": batch}
+            if api_key:
+                kwargs["api_key"] = api_key
+            if dimensions is not None:
+                kwargs["dimensions"] = dimensions
+            response = await litellm.aembedding(**kwargs)
+            results.extend(list(item["embedding"]) for item in response.data)
+        return results
 
 
 def _tokenize_query(query: str) -> list[str]:
@@ -238,6 +246,7 @@ async def hybrid_retrieve_chunks(
                 )
                 .join(KnowledgeDocument, KnowledgeDocument.id == DocumentChunk.document_id)
                 .where(*ilike_filters)
+                .order_by(DocumentChunk.created_at.desc())
                 .limit(candidate_limit - len(text_hits))
             )
             ilike_rows = (await db.execute(ilike_stmt)).all()

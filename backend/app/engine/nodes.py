@@ -82,6 +82,16 @@ def _check_cost_guardrail(state: WorkflowState, runtime: ExecutionRuntime) -> No
         )
 
 
+def _match_route(raw_choice: str, options: list[str]) -> str:
+    """Match an LLM routing response to an option: exact match first, then longest substring."""
+    if raw_choice in options:
+        return raw_choice
+    for opt in sorted(options, key=len, reverse=True):
+        if opt in raw_choice:
+            return opt
+    return options[0]
+
+
 def _extract_initial_prompt(payload: dict[str, Any]) -> str:
     for key in ("prompt", "message", "query", "input", "text"):
         val = payload.get(key)
@@ -313,6 +323,15 @@ def build_agent_node(
         final_content = ""
 
         base_cost = float(state.get("total_cost_usd", 0.0))
+        extra_llm_kwargs: dict[str, Any] = {}
+        if node.data.structured_output_schema:
+            extra_llm_kwargs["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": f"{node.id}_output",
+                    "schema": node.data.structured_output_schema,
+                },
+            }
 
         if not openai_tools or provider is None:
             result = await runtime.llm_client.acomplete(
@@ -322,6 +341,7 @@ def build_agent_node(
                 api_key=api_key,
                 temperature=node.data.temperature,
                 max_tokens=node.data.max_tokens,
+                **extra_llm_kwargs,
             )
             final_content = result.content
             prompt_tokens = result.prompt_tokens
@@ -401,6 +421,7 @@ def build_agent_node(
                     api_key=api_key,
                     temperature=node.data.temperature,
                     max_tokens=node.data.max_tokens,
+                    **extra_llm_kwargs,
                 )
                 prompt_tokens += final_res.prompt_tokens
                 completion_tokens += final_res.completion_tokens
@@ -495,7 +516,7 @@ def build_supervisor_node(
             max_tokens=64,
         )
         raw_choice = result.content.strip()
-        chosen = next((opt for opt in options if opt == raw_choice or opt in raw_choice), options[0])
+        chosen = _match_route(raw_choice, options)
         latency_ms = int((time.perf_counter() - started) * 1000)
 
         return {
@@ -577,10 +598,7 @@ def build_router_node(
             max_tokens=32,
         )
         raw_choice = result.content.strip()
-        chosen = next(
-            (key for key in route_keys if key == raw_choice or key in raw_choice),
-            route_keys[0],
-        )
+        chosen = _match_route(raw_choice, route_keys)
         latency_ms = int((time.perf_counter() - started) * 1000)
         return {
             "next_route": chosen,
@@ -610,6 +628,8 @@ def build_tool_node(
     runtime: ExecutionRuntime,
 ) -> Callable[[WorkflowState], Awaitable[dict[str, Any]]]:
     async def execute(state: WorkflowState) -> dict[str, Any]:
+        if node.data.tool_kind == "image":
+            _check_cost_guardrail(state, runtime)
         started = time.perf_counter()
         rag_chunks_retrieved = 0
         if runtime.tool_executor is not None:
@@ -660,6 +680,9 @@ def build_tool_node(
                 "status": "no_executor_bound",
             }
         output_text = str(tool_result.get("output", tool_result))
+        estimated_cost = 0.0
+        if node.data.tool_kind == "image" and isinstance(tool_result, dict):
+            estimated_cost = round(float(tool_result.get("estimated_cost_usd", 0.0) or 0.0), 6)
         latency_ms = int((time.perf_counter() - started) * 1000)
         result_state: dict[str, Any] = {
             "last_output": output_text,
@@ -671,12 +694,20 @@ def build_tool_node(
                     "status": "completed",
                     "prompt_tokens": 0,
                     "completion_tokens": 0,
-                    "estimated_cost_usd": 0.0,
+                    "estimated_cost_usd": estimated_cost,
                     "latency_ms": latency_ms,
                     "rag_chunks_retrieved": rag_chunks_retrieved,
                 }
             ],
         }
+        if output_text:
+            result_state["messages"] = [
+                {"role": "assistant", "content": f"[Tool {node.id} output]\n{output_text}"}
+            ]
+        if estimated_cost > 0:
+            result_state["total_cost_usd"] = round(
+                float(state.get("total_cost_usd", 0.0)) + estimated_cost, 6
+            )
         if isinstance(tool_result, dict) and isinstance(tool_result.get("artifacts"), list) and tool_result["artifacts"]:
             result_state["artifacts"] = tool_result["artifacts"]
         return result_state
@@ -714,8 +745,16 @@ def build_human_approval_node(
             if action == "edit" and edited_output is not None
             else state.get("last_output", "")
         )
+        messages: list[dict[str, Any]] = []
+        if action == "edit" and edited_output is not None and str(edited_output):
+            messages.append(
+                {
+                    "role": "user",
+                    "content": f"[Human edited output at {node.id}]\n{edited_output}",
+                }
+            )
         latency_ms = int((time.perf_counter() - started) * 1000)
-        return {
+        result_state: dict[str, Any] = {
             "human_decision": action,
             "next_route": action,
             "last_output": next_output,
@@ -732,5 +771,8 @@ def build_human_approval_node(
                 }
             ],
         }
+        if messages:
+            result_state["messages"] = messages
+        return result_state
 
     return execute

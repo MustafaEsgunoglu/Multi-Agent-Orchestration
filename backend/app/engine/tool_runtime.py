@@ -581,6 +581,9 @@ def build_tool_executor(
                 "model": img_res.model,
                 "output": f"{action_label} ({artifact['filename']}) using {img_res.model}.",
                 "artifacts": [artifact],
+                "estimated_cost_usd": round(
+                    float(getattr(img_res, "estimated_cost_usd", 0.0) or 0.0), 6
+                ),
             }
 
         raise ValueError(f"Unsupported tool_kind: {tool_kind}")

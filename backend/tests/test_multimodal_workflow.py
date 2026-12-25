@@ -10,10 +10,18 @@ import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
+from app.core.tenant import TenantContext, get_current_tenant_context
 from app.engine.compiler import compile_workflow
 from app.engine.llm import LLMCallResult
 from app.engine.nodes import ExecutionRuntime
 from app.main import create_app
+
+
+def _authed_client() -> TestClient:
+    app = create_app()
+    ctx = TenantContext(user_id=uuid4(), tenant_id=uuid4(), workspace_id=uuid4(), role="owner")
+    app.dependency_overrides[get_current_tenant_context] = lambda: ctx
+    return TestClient(app)
 
 
 class RecordingLLMClient:
@@ -63,8 +71,7 @@ def _make_pdf_bytes(text: str) -> bytes:
 
 
 def test_parse_attachment_png_image() -> None:
-    app = create_app()
-    client = TestClient(app)
+    client = _authed_client()
 
     # Minimal 1x1 PNG header bytes
     png_bytes = base64.b64decode(
@@ -92,8 +99,7 @@ def test_parse_attachment_png_image() -> None:
 
 
 def test_parse_attachment_pdf_document() -> None:
-    app = create_app()
-    client = TestClient(app)
+    client = _authed_client()
 
     pdf_bytes = _make_pdf_bytes("Quarterly revenue increased by 24 percent.")
     b64 = base64.b64encode(pdf_bytes).decode("ascii")
@@ -118,8 +124,7 @@ def test_parse_attachment_pdf_document() -> None:
 
 
 def test_parse_attachment_txt_file() -> None:
-    app = create_app()
-    client = TestClient(app)
+    client = _authed_client()
 
     raw = b"Hello multimodal world!\nLine two."
     b64 = base64.b64encode(raw).decode("ascii")
@@ -141,8 +146,7 @@ def test_parse_attachment_txt_file() -> None:
 
 
 def test_parse_attachment_rejects_unsupported_extension() -> None:
-    app = create_app()
-    client = TestClient(app)
+    client = _authed_client()
 
     b64 = base64.b64encode(b"MZfakeexe").decode("ascii")
     res = client.post(
@@ -157,8 +161,7 @@ def test_parse_attachment_rejects_unsupported_extension() -> None:
 
 
 def test_parse_attachment_rejects_oversized_image() -> None:
-    app = create_app()
-    client = TestClient(app)
+    client = _authed_client()
 
     oversized = b"\x89PNG\r\n\x1a\n" + b"0" * (5 * 1024 * 1024)
     b64 = base64.b64encode(oversized).decode("ascii")

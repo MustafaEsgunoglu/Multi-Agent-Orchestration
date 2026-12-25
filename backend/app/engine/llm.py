@@ -85,6 +85,7 @@ class ImageCallResult:
     content_type: str
     model: str
     revised_prompt: str | None = None
+    estimated_cost_usd: float = 0.0
 
 
 class ImageClient(Protocol):
@@ -110,6 +111,15 @@ class ImageClient(Protocol):
     ) -> ImageCallResult: ...
 
 
+def _estimate_image_cost(response: Any) -> float:
+    try:
+        import litellm
+
+        return round(float(litellm.completion_cost(completion_response=response) or 0.0), 6)
+    except Exception:  # noqa: BLE001 — unknown/custom models may lack LiteLLM pricing table
+        return 0.0
+
+
 def _normalize_image_response(response: Any, model: str) -> ImageCallResult:
     """Extract base64 data URL or remote URL from LiteLLM image response."""
     data = getattr(response, "data", None)
@@ -128,12 +138,15 @@ def _normalize_image_response(response: Any, model: str) -> ImageCallResult:
         url = getattr(first, "url", None)
         revised_prompt = getattr(first, "revised_prompt", None)
 
+    estimated_cost_usd = _estimate_image_cost(response)
+
     if b64_json:
         return ImageCallResult(
             data_url=f"data:image/png;base64,{b64_json}",
             content_type="image/png",
             model=model,
             revised_prompt=str(revised_prompt) if revised_prompt else None,
+            estimated_cost_usd=estimated_cost_usd,
         )
     if url:
         return ImageCallResult(
@@ -141,6 +154,7 @@ def _normalize_image_response(response: Any, model: str) -> ImageCallResult:
             content_type="image/png",
             model=model,
             revised_prompt=str(revised_prompt) if revised_prompt else None,
+            estimated_cost_usd=estimated_cost_usd,
         )
     raise RuntimeError("Image generation response contained neither b64_json nor url.")
 
@@ -157,6 +171,7 @@ class LLMClient(Protocol):
         max_tokens: int | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        response_format: dict[str, Any] | None = None,
     ) -> LLMCallResult: ...
 
 
@@ -189,6 +204,7 @@ class LiteLLMClient:
         max_tokens: int | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        response_format: dict[str, Any] | None = None,
     ) -> LLMCallResult:
         import litellm
 
@@ -204,11 +220,17 @@ class LiteLLMClient:
             kwargs["tools"] = tools
         if tool_choice is not None:
             kwargs["tool_choice"] = tool_choice
+        if response_format is not None:
+            kwargs["response_format"] = response_format
         resolved_key = api_key
         if not resolved_key and provider == "deepseek":
             from app.core.config import get_settings
 
             resolved_key = get_settings().deepseek_api_key
+        elif not resolved_key and provider == "openai":
+            from app.core.config import get_settings
+
+            resolved_key = get_settings().openai_api_key
         if resolved_key:
             kwargs["api_key"] = resolved_key
 
@@ -256,6 +278,7 @@ class LiteLLMClient:
             "model": model,
             "prompt": prompt,
             "size": size,
+            "response_format": "b64_json",
         }
         resolved_key = api_key
         if not resolved_key:
@@ -265,7 +288,21 @@ class LiteLLMClient:
         if resolved_key:
             kwargs["api_key"] = resolved_key
 
-        response = await litellm.aimage_generation(**kwargs)
+        try:
+            response = await litellm.aimage_generation(**kwargs)
+        except Exception as exc:
+            err_name = type(exc).__name__.lower()
+            err_msg = str(exc).lower()
+            if (
+                "badrequest" in err_name
+                or "unsupportedparams" in err_name
+                or isinstance(exc, TypeError)
+                or "response_format" in err_msg
+            ):
+                kwargs.pop("response_format", None)
+                response = await litellm.aimage_generation(**kwargs)
+            else:
+                raise
         return _normalize_image_response(response, model)
 
     async def aimage_edit(

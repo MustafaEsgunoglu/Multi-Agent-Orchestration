@@ -19,7 +19,7 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 _db_url = normalize_async_database_url(get_settings().database_url)
-config.set_main_option("sqlalchemy.url", _db_url)
+config.set_main_option("sqlalchemy.url", _db_url.replace("%", "%%"))
 target_metadata = Base.metadata
 
 

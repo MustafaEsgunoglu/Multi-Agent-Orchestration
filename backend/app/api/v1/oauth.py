@@ -629,6 +629,8 @@ async def manual_refresh_oauth_connection(
     expires_in = token_data.get("expires_in")
     if isinstance(expires_in, (int, float)) and expires_in > 0:
         conn.expires_at = datetime.now(UTC) + timedelta(seconds=int(expires_in))
+    else:
+        conn.expires_at = None
 
     conn.status = "connected"
     conn.last_error = None

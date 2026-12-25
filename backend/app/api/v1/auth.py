@@ -6,7 +6,8 @@ import re
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import create_access_token, hash_password, verify_password
@@ -23,12 +24,22 @@ def _slugify(name: str) -> str:
     return f"{base[:48]}-{uuid4().hex[:8]}"
 
 
+async def _set_email_lookup_context(db: AsyncSession, email_lower: str) -> None:
+    """Set transaction-local RLS email lookup context for auth queries on users."""
+    await db.execute(
+        text("SELECT set_config('app.auth_email_lookup', :email, true)"),
+        {"email": email_lower},
+    )
+
+
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 async def register(
     payload: RegisterRequest,
     db: AsyncSession = Depends(get_unscoped_db),
 ) -> TokenResponse:
-    existing = await db.scalar(select(User).where(User.email == payload.email.lower()))
+    email_lower = payload.email.lower()
+    await _set_email_lookup_context(db, email_lower)
+    existing = await db.scalar(select(User).where(User.email == email_lower))
     if existing is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -49,13 +60,19 @@ async def register(
     user = User(
         tenant_id=tenant.id,
         workspace_id=workspace.id,
-        email=payload.email.lower(),
+        email=email_lower,
         full_name=payload.full_name,
         password_hash=hash_password(payload.password),
         role="owner",
     )
     db.add(user)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists.",
+        ) from None
 
     token = create_access_token(
         user_id=user.id,
@@ -75,7 +92,9 @@ async def login(
     payload: LoginRequest,
     db: AsyncSession = Depends(get_unscoped_db),
 ) -> TokenResponse:
-    user = await db.scalar(select(User).where(User.email == payload.email.lower()))
+    email_lower = payload.email.lower()
+    await _set_email_lookup_context(db, email_lower)
+    user = await db.scalar(select(User).where(User.email == email_lower))
     if user is None or not user.is_active or not verify_password(payload.password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -105,6 +124,11 @@ async def get_me(
     )
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Account is inactive.",
+        )
     return UserMeResponse(
         user_id=user.id,
         email=user.email,

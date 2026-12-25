@@ -8,7 +8,17 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -18,6 +28,7 @@ from app.db.base import Base, TenantScopedMixin, TimestampMixin
 # List of all tables protected by PostgreSQL Row-Level Security (RLS)
 RLS_PROTECTED_TABLES: tuple[str, ...] = (
     "workspaces",
+    "users",
     "api_keys",
     "workflows",
     "execution_runs",
@@ -160,6 +171,9 @@ class DocumentChunk(TenantScopedMixin, Base):
     """Chunked text and 1536-dim API embedding stored directly in pgvector."""
 
     __tablename__ = "document_chunks"
+    __table_args__ = (
+        Index("ix_document_chunks_search_vector", "search_vector", postgresql_using="gin"),
+    )
 
     document_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
@@ -255,6 +269,7 @@ class CatalogEntry(TenantScopedMixin, Base):
             "entity_id",
             name="uq_catalog_entries_scope_entity",
         ),
+        Index("ix_catalog_entries_search_vector", "search_vector", postgresql_using="gin"),
     )
 
     entity_type: Mapped[str] = mapped_column(String(24), nullable=False, index=True)

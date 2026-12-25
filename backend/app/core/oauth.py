@@ -221,7 +221,7 @@ def create_oauth_state_token(
         "iat": int(now.timestamp()),
         "exp": int(expire.timestamp()),
     }
-    return jwt.encode(payload, settings.jwt_secret_key, algorithm="HS256")
+    return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
 
 
 def decode_oauth_state_token(state: str) -> dict[str, Any]:
@@ -231,7 +231,7 @@ def decode_oauth_state_token(state: str) -> dict[str, Any]:
         decoded = jwt.decode(
             state,
             settings.jwt_secret_key,
-            algorithms=["HS256"],
+            algorithms=[settings.jwt_algorithm],
             options={
                 "require": [
                     "purpose",
@@ -483,6 +483,8 @@ async def resolve_valid_oauth_access_token(
     expires_in = token_data.get("expires_in")
     if isinstance(expires_in, (int, float)) and expires_in > 0:
         connection.expires_at = datetime.now(UTC) + timedelta(seconds=int(expires_in))
+    else:
+        connection.expires_at = None
 
     connection.status = "connected"
     connection.last_error = None

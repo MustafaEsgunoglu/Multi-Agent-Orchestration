@@ -239,10 +239,16 @@ async def generate_workflow_dev(payload: CopilotGenerateRequest) -> CopilotGener
             pool_nodes_by_id={},
             force_new=payload.force_new,
         )
-    except (CopilotGenerationError, Exception) as exc:
+    except CopilotGenerationError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         ) from exc
+    except Exception as exc:  # noqa: BLE001 — avoid leaking secrets in error responses
+        logger.error("Copilot dev generation failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Copilot generation failed ({type(exc).__name__}).",
+        ) from None
 
     return _to_response(result)

@@ -19,15 +19,17 @@ dependencies = [
     "redis>=5.2.0,<6.0.0",
     "celery>=5.4.0,<6.0.0",
     "httpx>=0.28.0,<1.0.0",
+    "langgraph>=0.2.60",
+    "langgraph-checkpoint-postgres>=2.0.0",
+    "psycopg[binary]>=3.2.0",
+    "psycopg-pool>=3.2.0",
+    "litellm>=1.55.0",
+    "pymupdf>=1.25.0",
 ]
 
 [project.optional-dependencies]
-# Phase 2+ orchestration & RAG dependencies (kept lean, <1GB RAM footprint)
+# Optional observability dependency (kept lean, <1GB RAM footprint)
 engine = [
-    "langgraph>=0.2.60",
-    "langgraph-checkpoint-postgres>=2.0.0",
-    "litellm>=1.55.0",
-    "pymupdf>=1.25.0",
     "langfuse>=2.55.0",
 ]
 dev = [

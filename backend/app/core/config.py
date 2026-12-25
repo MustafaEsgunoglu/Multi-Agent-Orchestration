@@ -1,8 +1,11 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEFAULT_INSECURE_JWT_SECRET = "dev-insecure-jwt-secret-change-in-production-32bytes"
+DEFAULT_INSECURE_MASTER_KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
 
 class Settings(BaseSettings):
@@ -60,6 +63,22 @@ class Settings(BaseSettings):
     oauth_slack_client_secret: str | None = None
     oauth_notion_client_id: str | None = None
     oauth_notion_client_secret: str | None = None
+
+    @model_validator(mode="after")
+    def validate_production_secrets(self) -> "Settings":
+        if self.app_env in ("staging", "production"):
+            if (
+                self.jwt_secret_key == DEFAULT_INSECURE_JWT_SECRET
+                or len(self.jwt_secret_key) < 32
+            ):
+                raise ValueError(
+                    "JWT_SECRET_KEY must be at least 32 characters and must not use the default dev secret in staging/production."
+                )
+            if self.master_encryption_key == DEFAULT_INSECURE_MASTER_KEY:
+                raise ValueError(
+                    "MASTER_ENCRYPTION_KEY must not use the default dev key in staging/production."
+                )
+        return self
 
 
 @lru_cache

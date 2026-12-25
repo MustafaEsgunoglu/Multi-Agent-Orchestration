@@ -14,7 +14,7 @@ from sqlalchemy import select
 from app.api.v1.router import api_v1_router
 from app.core.config import get_settings
 from app.core.tenant import TenantContext
-from app.db.base import get_session_factory
+from app.db.base import get_engine, get_session_factory
 from app.db.models import Tenant, Workspace
 from app.db.rls import set_tenant_context
 from app.rag.catalog import ensure_catalog_synced
@@ -47,7 +47,10 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
                     await ensure_catalog_synced(db, ctx)
     except Exception as exc:  # noqa: BLE001 - startup backfill is strictly best-effort
         logger.warning("Startup catalog backfill skipped: %s", exc)
-    yield
+    try:
+        yield
+    finally:
+        await get_engine().dispose()
 
 
 def create_app() -> FastAPI:
